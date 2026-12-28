@@ -5,12 +5,13 @@
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   type ServerSettings,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -25,26 +26,9 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { resolveFallbackProviderInstanceId } from "./ContextHostConfig.ts";
 import { CONTEXT_COORDINATOR_THREAD_ID, contextCoordinatorWorkspace } from "./ContextMode.ts";
-import { CLAUDE_PRIMARY_INSTANCE_ID, ContextUsageFallback } from "./ContextUsageFallback.ts";
+import { availablePreset, ContextUsageFallback } from "./ContextUsageFallback.ts";
 
-export const DEFAULT_COORDINATOR_MODEL: ModelSelection = {
-  instanceId: CLAUDE_PRIMARY_INSTANCE_ID,
-  model: "claude-opus-5-5",
-};
-
-const PERSONAL_COORDINATOR_FALLBACKS: ReadonlyArray<ModelSelection> = [
-  DEFAULT_COORDINATOR_MODEL,
-  {
-    instanceId: ProviderInstanceId.make("codex"),
-    model: "gpt-6.2-sol",
-    options: [{ id: "reasoningEffort", value: "low" }],
-  },
-  {
-    instanceId: ProviderInstanceId.make("antigravity"),
-    model: "gemini-4-neon",
-    options: [{ id: "thought_level", value: "low" }],
-  },
-];
+export const DEFAULT_COORDINATOR_MODEL: ModelSelection = CONTEXT_COORDINATOR_MODELS[0];
 
 const pickFallbackProviderSelection = (
   instanceId: ProviderInstanceId,
@@ -114,23 +98,24 @@ const pickInitialCoordinatorModelSelection = (
     providers === undefined
       ? undefined
       : new Map(providers.map((provider) => [provider.instanceId, provider] as const));
-  const authenticatedPersonal = PERSONAL_COORDINATOR_FALLBACKS.find(
+  const authenticatedPersonal = CONTEXT_COORDINATOR_MODELS.find(
     (candidate) =>
       isEnabled(candidate.instanceId) &&
       byId?.get(candidate.instanceId)?.auth.status === "authenticated",
   );
   if (authenticatedPersonal !== undefined) {
-    return authenticatedPersonal;
+    const provider = byId?.get(authenticatedPersonal.instanceId);
+    return availablePreset(authenticatedPersonal, provider, "coordinator") ?? authenticatedPersonal;
   }
   // Prefer an installed provider before falling back to an uninstalled default on first boot.
-  const installedPersonal = PERSONAL_COORDINATOR_FALLBACKS.find(
+  const installedPersonal = CONTEXT_COORDINATOR_MODELS.find(
     (candidate) =>
       isEnabled(candidate.instanceId) && byId?.get(candidate.instanceId)?.installed === true,
   );
   if (installedPersonal !== undefined) {
     return installedPersonal;
   }
-  const enabledPersonal = PERSONAL_COORDINATOR_FALLBACKS.find((candidate) =>
+  const enabledPersonal = CONTEXT_COORDINATOR_MODELS.find((candidate) =>
     isEnabled(candidate.instanceId),
   );
   return enabledPersonal ?? DEFAULT_COORDINATOR_MODEL;

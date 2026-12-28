@@ -17,6 +17,7 @@ import {
   readMcpAppReference,
   type McpAppReference,
 } from "./mcpApp.ts";
+import { isContextApp } from "./contextConnectorPages.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
@@ -342,6 +343,10 @@ export function desktopReaction(item: {
 
 const isChatFile = Schema.is(ChatFileAttachment);
 
+/** The apps a message offers to connect, each shown as a Connect panel under it. */
+const connectAppNames = (value: unknown): ReadonlyArray<string> =>
+  Array.isArray(value) ? value.slice(0, 5).filter(Predicate.isString).filter(isContextApp) : [];
+
 export function desktopMessageFromToolItem(item: {
   readonly toolName: string | null;
   readonly input?: unknown;
@@ -363,6 +368,7 @@ export function desktopMessageFromToolItem(item: {
   return {
     text: text.trim(),
     attachments: files,
+    connectApps: connectAppNames(data.connectApps),
     ref: boundedId(data.ref),
     replyToRef: boundedId(data.replyToRef ?? item.input.replyToRef),
   };

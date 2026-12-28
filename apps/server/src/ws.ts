@@ -346,6 +346,8 @@ import { listLinkedPullRequestThreads } from "./pullRequest/linkedThreads.ts";
 import { pullRequestSyncKey } from "./pullRequest/pullRequestSyncKey.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as ContextConnectors from "./context/ContextConnectors.ts";
+import { makeContextGetToKnow } from "./context/ContextGetToKnow.ts";
 import { makeContextEmailDraftActions } from "./context/ContextEmailDraftActions.ts";
 import { makeContextCalendarUpdateActions } from "./context/ContextCalendarUpdateActions.ts";
 import { makeContextChatMessageActions } from "./context/ContextChatMessageActions.ts";
@@ -3503,6 +3505,10 @@ const layerWsRpc = (
           path: yield* Path.Path,
           cacheDir: (yield* ServerConfig.ServerConfig).providerStatusCacheDir,
         });
+        const contextConnectors =
+          Option.getOrUndefined(yield* Effect.serviceOption(ContextConnectors.ContextConnectors)) ??
+          (yield* ContextConnectors.make);
+        const contextGetToKnow = yield* makeContextGetToKnow(contextConnectors);
         const contextMessageThreads =
           Option.getOrUndefined(
             yield* Effect.serviceOption(ContextMessageThreads.ContextMessageThreads),
@@ -4173,6 +4179,8 @@ const layerWsRpc = (
               ),
               Effect.map((file) => ({ file })),
             ),
+          [WS_METHODS.contextConnectorsCheck]: (input) => contextConnectors.check(input),
+          [WS_METHODS.contextGetToKnow]: (input) => contextGetToKnow.start(input),
           [WS_METHODS.contextEmailDraft]: (input) =>
             emailDraftActions.run(input).pipe(
               Effect.tap((result) =>

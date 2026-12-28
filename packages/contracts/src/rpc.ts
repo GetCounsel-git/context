@@ -512,6 +512,12 @@ import {
   SecretStorePastedResult,
 } from "./secretRequest.ts";
 import {
+  ContextConnectorsInput,
+  ContextConnectorsResult,
+  ContextGetToKnowInput,
+  ContextGetToKnowResult,
+} from "./contextConnectors.ts";
+import {
   EmailDraftActionInput,
   EmailDraftActionResult,
   EmailDraftListInput,
@@ -757,6 +763,8 @@ export const WS_METHODS = {
   scheduledTasksRotateWebhookToken: "scheduledTasks.rotateWebhookToken",
   secretsAnswerRequest: "secrets.answerRequest",
   secretsStorePasted: "secrets.storePasted",
+  contextConnectorsCheck: "context.connectorsCheck",
+  contextGetToKnow: "context.getToKnow",
   contextEmailDraft: "context.emailDraft",
   contextEmailDraftList: "context.emailDraftList",
   contextCalendarUpdate: "context.calendarUpdate",
@@ -2789,6 +2797,18 @@ const WsContextEmailDraftRpc = Rpc.make(WS_METHODS.contextEmailDraft, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsContextConnectorsCheckRpc = Rpc.make(WS_METHODS.contextConnectorsCheck, {
+  payload: ContextConnectorsInput,
+  success: ContextConnectorsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsContextGetToKnowRpc = Rpc.make(WS_METHODS.contextGetToKnow, {
+  payload: ContextGetToKnowInput,
+  success: ContextGetToKnowResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsContextEmailDraftListRpc = Rpc.make(WS_METHODS.contextEmailDraftList, {
   payload: EmailDraftListInput,
   success: EmailDraftListResult,
@@ -3008,6 +3028,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSecretsAnswerRequestRpc,
   WsSecretsStorePastedRpc,
   WsContextEmailDraftRpc,
+  WsContextConnectorsCheckRpc,
+  WsContextGetToKnowRpc,
   WsContextEmailDraftListRpc,
   WsContextCalendarUpdateRpc,
   WsContextCalendarUpdateListRpc,

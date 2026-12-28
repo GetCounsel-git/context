@@ -144,6 +144,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: "scheduledTasks",
   [WS_METHODS.secretsAnswerRequest]: "secrets",
   [WS_METHODS.secretsStorePasted]: "secrets",
+  [WS_METHODS.contextConnectorsCheck]: "context",
+  [WS_METHODS.contextGetToKnow]: "context",
   [WS_METHODS.contextEmailDraft]: "context",
   [WS_METHODS.contextEmailDraftList]: "context",
   [WS_METHODS.contextCalendarUpdate]: "context",

@@ -56,6 +56,7 @@ import {
 } from "./context/ContextMode.ts";
 import * as ContextRuntimeService from "./context/ContextRuntimeService.ts";
 import * as ContextStore from "./context/ContextStore.ts";
+import * as ContextConnectors from "./context/ContextConnectors.ts";
 import * as ContextMessageThreads from "./context/ContextMessageThreads.ts";
 import * as ContextUsageFallback from "./context/ContextUsageFallback.ts";
 import {
@@ -898,6 +899,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     CONTEXT_MODE
       ? layerOrchestrationApplication.pipe(
           Layer.provideMerge(ContextRuntimeService.layer),
+          // Reads the chosen provider from the usage fallback.
+          Layer.provideMerge(ContextConnectors.layer),
           Layer.provideMerge(ContextUsageFallback.layer),
           Layer.provideMerge(ContextStore.layer),
           Layer.provideMerge(ContextMessageThreads.layer),

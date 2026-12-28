@@ -157,6 +157,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
+  [WS_METHODS.contextConnectorsCheck]: AuthProvidersManageScope,
+  [WS_METHODS.contextGetToKnow]: AuthOrchestrationOperateScope,
   // Send goes out to real recipients, so even reading a draft needs the same scope.
   [WS_METHODS.contextEmailDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.contextEmailDraftList]: AuthOrchestrationOperateScope,

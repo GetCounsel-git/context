@@ -73,6 +73,7 @@ import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { openFileLinkFromChat } from "../files/FilePreviewDialog";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
+import { useContextSetupNote } from "./ContextSetup";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { usePanelSlot } from "./panelSlots";
 import { useReplyTarget } from "./useReplyTarget";
@@ -655,6 +656,13 @@ export function ThreadTimeline({
   // answer (whose line under that answer says "Working" too): it's where the user looks to tell
   // whether anything is running at all.
   const roster = allWorkers;
+  const setupNote = useContextSetupNote(parent, {
+    loading: detailLoading || (syncing && timelineProps.runs.length === 0),
+    runs: timelineProps.runs,
+    visibleTurnItems,
+    workerShells,
+    workerTasks,
+  });
   const timelines = (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
       <MessageThreads value={threads}>
@@ -680,6 +688,19 @@ export function ThreadTimeline({
             syncing={syncing}
             timelineEntries={timelineEntries}
             showWorkingRow={!parent}
+            emptyNote={setupNote}
+            footer={
+              setupNote && timelineEntries.length > 0 ? (
+                <>
+                  {timelineProps.footer}
+                  <div className="messages-timeline-row-frame">
+                    <div className="chat-content-lane py-2 ps-3.5">{setupNote}</div>
+                  </div>
+                </>
+              ) : (
+                timelineProps.footer
+              )
+            }
             onReplyToResponse={
               threads && !inlineThreads ? replyInThread : timelineProps.onReplyToResponse
             }

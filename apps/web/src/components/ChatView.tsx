@@ -138,6 +138,7 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { useIsContextMode } from "../state/contextMode";
+import { useManagedPolicy } from "../state/managedPolicy";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Option from "effect/Option";
@@ -400,6 +401,8 @@ import {
   RevertConfirmHost,
 } from "./chat/ChatOverlayHosts";
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
+import { mainChatSignIn, setupProviders } from "./chat/contextConnect.logic";
+import { ContextSetup } from "./chat/ContextSetup";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type {
   MessagesTimelineHistoryControls,
@@ -2170,12 +2173,20 @@ export default function ChatView(props: ChatViewProps) {
     activeProviderStatus,
   );
   const providerStatusDismissed = useProviderStatusBannerDismissed(providerStatusDismissalKey);
-  const visibleProviderStatus = shouldShowProviderStatusBanner(
-    activeProviderStatus,
-    providerStatusDismissed,
-  )
-    ? activeProviderStatus
-    : null;
+  const managedPolicy = useManagedPolicy(providerEnvironmentId);
+  // Context's main chat asks for the sign-in itself, in its setup.
+  const mainChatProvider = serverThread?.modelSelection.instanceId ?? null;
+  const setupAsksForSignIn =
+    mainChat &&
+    mainChatSignIn(
+      setupProviders(providerStatuses, managedPolicy, mainChatProvider),
+      mainChatProvider,
+    ) !== "ready";
+  const visibleProviderStatus =
+    !setupAsksForSignIn &&
+    shouldShowProviderStatusBanner(activeProviderStatus, providerStatusDismissed)
+      ? activeProviderStatus
+      : null;
   const hasTimelineTopBanner = Boolean(timelineThreadError) || visibleProviderStatus !== null;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
@@ -2480,6 +2491,7 @@ export default function ChatView(props: ChatViewProps) {
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
   const subagentsSurfaceAvailable =
+    !mainChat &&
     isServerThread &&
     activeThreadId !== null &&
     (pendingSubagentTasks.length > 0 ||
@@ -4362,7 +4374,15 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        {/* Setup's screens take the chat's place. Hidden, the chat keeps its state but takes no focus. */}
+        <div className="relative flex min-h-0 min-w-0 flex-1 has-[>[data-context-setup]]:*:not-data-context-setup:invisible">
+          {mainChat ? (
+            <ContextSetup
+              mainChat={routeThreadRef}
+              loading={threadSyncPhase !== null && !serverProjection?.runs.length}
+              runs={serverProjection?.runs ?? EMPTY_RUNS}
+            />
+          ) : null}
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,

@@ -2201,6 +2201,23 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:secrets:store-pasted",
       tag: WS_METHODS.secretsStorePasted,
     }),
+    // Starts Claude on every read, so it has no timer and outlives the chat being closed.
+    // Re-checks whenever a relevant provider's auth or enabled state changes.
+    contextConnectors: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:context:connectors",
+      tag: WS_METHODS.contextConnectorsCheck,
+      idleTtlMs: 12 * 60 * 60_000,
+      refreshTrigger: ({ environmentId }) =>
+        Atom.make((get) =>
+          (get(providersValueAtom(environmentId)) ?? [])
+            .filter((provider) => provider.driver === "claudeAgent" || provider.driver === "codex")
+            .map(
+              (provider) =>
+                `${provider.instanceId}:${provider.enabled}:${provider.installed}:${provider.auth.status}:${provider.auth.email ?? ""}`,
+            )
+            .join("|"),
+        ),
+    }),
     // The same RPC as a query, so a card learns whether its draft was sent without an effect.
     contextEmailDraftGet: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:context:email-draft-get",
@@ -2212,6 +2229,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:context:email-draft-list",
       tag: WS_METHODS.contextEmailDraftList,
       staleTimeMs: 5_000,
+    }),
+    contextGetToKnow: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:context:get-to-know",
+      tag: WS_METHODS.contextGetToKnow,
     }),
     contextEmailDraft: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:context:email-draft",

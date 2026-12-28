@@ -76,6 +76,7 @@ import {
 import * as ContextEmailDrafts from "../context/ContextEmailDrafts.ts";
 import * as ContextCalendarUpdates from "../context/ContextCalendarUpdateTools.ts";
 import * as ContextChatMessages from "../context/ContextChatMessageTools.ts";
+import * as ContextConnectorTools from "../context/ContextConnectorTools.ts";
 import * as ContextMcpToolkit from "../context/ContextMcpToolkit.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import * as McpWebhookTransport from "./McpWebhookTransport.ts";
@@ -2154,6 +2155,11 @@ const layerContextChatMessageToolkit = IS_LOCAL_CONTEXT_MODE
   ? toolkitRegistration(ContextChatMessages.ContextChatMessageToolkit, ContextChatMessages.layer)
   : Layer.empty;
 
+// Desktop only: connectors belong to the user's own Claude account, checked from this computer.
+const layerContextConnectorToolkit = IS_LOCAL_CONTEXT_MODE
+  ? toolkitRegistration(ContextConnectorTools.ContextConnectorToolkit, ContextConnectorTools.layer)
+  : Layer.empty;
+
 export const layer = layerMcpTransport(
   Layer.mergeAll(
     layerTools,
@@ -2161,6 +2167,7 @@ export const layer = layerMcpTransport(
     layerContextEmailDraftToolkit,
     layerContextCalendarUpdateToolkit,
     layerContextChatMessageToolkit,
+    layerContextConnectorToolkit,
     layerToolSearch,
     layerMilestoneEvents,
   ).pipe(Layer.provide(ToolFailures.layer)),

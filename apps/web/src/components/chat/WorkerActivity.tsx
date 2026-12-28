@@ -98,12 +98,16 @@ export function WorkerActivity({
     owner.addEventListener("keydown", onKeyDown);
     return () => owner.removeEventListener("keydown", onKeyDown);
   }, [open]);
-  const openWorker = (worker: Worker) => {
-    if (threads && worker.rootId) threads.open(worker.rootId);
-    else if (worker.child) onOpenThread(worker.child);
-    else if (worker.remote && !threads)
-      onOpenThread(worker.remote.threadId, worker.remote.environmentId);
-    else onOpenWorkers();
+  /** Undefined in Context's main chat for work no message asked for: its raw thread isn't for users. */
+  const workerOpener = (worker: Worker) => {
+    if (threads) {
+      const { rootId } = worker;
+      return rootId ? () => threads.open(rootId) : undefined;
+    }
+    const { remote, child } = worker;
+    if (child) return () => onOpenThread(child);
+    if (remote) return () => onOpenThread(remote.threadId, remote.environmentId);
+    return onOpenWorkers;
   };
   // Other threads show their own work at the end of the timeline.
   const trouble = threads?.trouble ?? null;
@@ -127,7 +131,7 @@ export function WorkerActivity({
       <div
         data-open={open || undefined}
         className={cn(
-          "group/jobs pointer-events-none @container",
+          "group/jobs pointer-events-none @container [--contrast-ring:var(--muted-foreground)] [--ring:var(--muted-foreground)]",
           count
             ? // Cut off where the tray tucks behind the input, so nothing waiting to rise shows below it.
               "absolute inset-x-0 bottom-0 overflow-clip [overflow-clip-margin:calc(1rem+1px)] [--chat-composer-drawer-inset:1.375rem]"
@@ -225,7 +229,7 @@ export function WorkerActivity({
                         key={worker.key}
                         name={worker.title || gt`Worker ${{ number: i + 1 }}`}
                         startedAt={worker.startedAt}
-                        onOpen={() => openWorker(worker)}
+                        onOpen={workerOpener(worker)}
                         onStop={
                           onStopWorker && worker.child
                             ? onStopWorker.bind(null, worker.child)
@@ -244,7 +248,7 @@ export function WorkerActivity({
   );
 }
 
-/** One worker: its title opens its thread, and Stop takes the place of its running time on hover. */
+/** One worker: its title opens its thread where it has one to show, and Stop takes the place of its running time on hover. */
 function WorkerRow({
   name,
   startedAt,
@@ -253,20 +257,24 @@ function WorkerRow({
 }: {
   name: string;
   startedAt: number | null;
-  onOpen: () => void;
+  onOpen: (() => void) | undefined;
   onStop: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   return (
     <li className="group/worker relative mx-1.5 flex h-9 items-center gap-3 border-t border-border/60 text-sm">
-      <button
-        type="button"
-        className="min-w-0 flex-1 cursor-pointer truncate text-start outline-none after:absolute after:inset-0 focus-visible:underline"
-        onClick={onOpen}
-      >
-        {name}
-      </button>
+      {onOpen ? (
+        <button
+          type="button"
+          className="min-w-0 flex-1 cursor-pointer truncate text-start outline-none after:absolute after:inset-0 focus-visible:underline"
+          onClick={onOpen}
+        >
+          {name}
+        </button>
+      ) : (
+        <span className="min-w-0 flex-1 truncate">{name}</span>
+      )}
       <span className="grid shrink-0 items-center justify-items-end *:col-start-1 *:row-start-1">
         {startedAt === null ? null : (
           <span

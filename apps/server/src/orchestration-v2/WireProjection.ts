@@ -523,6 +523,7 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
             delivered: true,
             channel: "desktop",
             attachments: message.attachments,
+            ...(message.connectApps.length === 0 ? {} : { connectApps: message.connectApps }),
             // JSON has no undefined, so an absent ref must be left out, not set empty.
             ...(message.ref === undefined ? {} : { ref: message.ref }),
             ...(message.replyToRef === undefined ? {} : { replyToRef: message.replyToRef }),

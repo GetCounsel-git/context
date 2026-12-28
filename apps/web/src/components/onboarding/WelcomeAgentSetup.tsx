@@ -1313,20 +1313,23 @@ function CopyCodeStep({
 }
 
 /** A pasted sign-in code. Sends the value and nothing else; it is never logged. */
-function CodeForm({
+export function CodeForm({
   placeholder,
   disabled,
+  pill = false,
   onSubmit,
 }: {
   readonly placeholder: string;
   readonly disabled: boolean;
+  /** As the forms in the chat look. */
+  readonly pill?: boolean;
   readonly onSubmit: (code: string) => Promise<boolean>;
 }) {
   const gt = useGT();
   const [code, setCode] = useState("");
   return (
     <form
-      className="mt-2 flex max-w-md gap-2"
+      className={cn("flex gap-2", pill ? "w-96 max-w-full items-center" : "mt-2 max-w-md")}
       onSubmit={(event) => {
         event.preventDefault();
         const value = code.trim();
@@ -1347,7 +1350,12 @@ function CodeForm({
         maxLength={16_384}
         onChange={(event) => setCode(event.target.value)}
       />
-      <Button type="submit" size="sm" disabled={disabled || !code.trim()}>
+      <Button
+        type="submit"
+        size={pill ? "sm-pill" : "sm"}
+        variant={pill ? "inverse" : "default"}
+        disabled={disabled || !code.trim()}
+      >
         {gt`Finish`}
       </Button>
     </form>
