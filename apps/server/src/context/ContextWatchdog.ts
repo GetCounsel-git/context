@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { isInQuietHours } from "./ContextLocalTime.ts";
 import {
   CONTEXT_COORDINATOR_THREAD_ID,
   CONTEXT_MODE,
@@ -62,23 +63,7 @@ export type WatchdogDecision =
       readonly reason: "quiet_hours" | "coordinator_busy" | "waiting";
     };
 
-function localTime(nowMs: number, timeZone: string) {
-  const zone = Option.getOrElse(DateTime.zoneMakeNamed(timeZone), () => DateTime.zoneMakeLocal());
-  return DateTime.setZone(DateTime.makeUnsafe(nowMs), zone);
-}
-
-export function isInQuietHours(
-  nowMs: number,
-  timeZone: string,
-  quietHours: WatchdogQuietHours = DEFAULT_WATCHDOG_QUIET_HOURS,
-): boolean {
-  const hour = DateTime.toParts(localTime(nowMs, timeZone)).hour;
-  if (quietHours.startHour === quietHours.endHour) return false;
-  if (quietHours.startHour > quietHours.endHour) {
-    return hour >= quietHours.startHour || hour < quietHours.endHour;
-  }
-  return hour >= quietHours.startHour && hour < quietHours.endHour;
-}
+export { isInQuietHours };
 
 const parseIsoMs = (value: string | null | undefined): number | null => {
   if (!value) return null;

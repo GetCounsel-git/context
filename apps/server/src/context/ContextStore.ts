@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
@@ -72,6 +73,8 @@ function parseLegacyScheduleMigration(
   }
   return null;
 }
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const isValidHour = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 23;
@@ -231,6 +234,7 @@ const makeContextStore = Effect.gen(function* () {
       ${KEY_USER_TIME_ZONE},
       ${KEY_USER_TIME_ZONE_SYNC_PENDING},
       ${KEY_LEGACY_SCHEDULE_MIGRATION},
+      ${KEY_WATCHDOG_QUIET_HOURS},
       ${KEY_WATCHDOG_MANAGED_TASK_IDS}
     )
   `.pipe(NodeSqliteClient.readOnly);
@@ -241,12 +245,14 @@ const makeContextStore = Effect.gen(function* () {
   const initialLegacyMigration = parseLegacyScheduleMigration(
     initialMap.get(KEY_LEGACY_SCHEDULE_MIGRATION),
   );
+  const initialQuietHours = parseQuietHours(initialMap.get(KEY_WATCHDOG_QUIET_HOURS));
   const initialManagedIds = parseManagedTaskIds(initialMap.get(KEY_WATCHDOG_MANAGED_TASK_IDS));
   const cachedUserTimeZone = yield* Ref.make<string | null>(initialTz);
   const cachedTimeZoneSyncPending = yield* Ref.make<boolean>(initialSyncPending);
   const cachedLegacyMigration = yield* Ref.make<LegacyScheduleTimeZoneMigration | null>(
     initialLegacyMigration,
   );
+  const cachedQuietHours = yield* Ref.make<WatchdogQuietHours>(initialQuietHours);
   const cachedManagedTaskIds = yield* Ref.make<ReadonlySet<string>>(initialManagedIds);
   const timeZoneLock = yield* Semaphore.make(1);
   const managedTaskIdsLock = yield* Semaphore.make(1);
@@ -315,7 +321,7 @@ const makeContextStore = Effect.gen(function* () {
             `;
             if (previous === null) {
               const serialized =
-                candidateLegacyMigration === null ? "" : JSON.stringify(candidateLegacyMigration);
+                candidateLegacyMigration === null ? "" : encodeJson(candidateLegacyMigration);
               const inserted = yield* sql<{ readonly value: string }>`
                 INSERT INTO context_kv (key, value, updated_at)
                 VALUES (${KEY_LEGACY_SCHEDULE_MIGRATION}, ${serialized}, ${updatedAt})
@@ -414,7 +420,7 @@ const makeContextStore = Effect.gen(function* () {
     next: ReadonlySet<string>,
   ) {
     const updatedAt = yield* nowIso();
-    const serialized = JSON.stringify([...next].toSorted());
+    const serialized = encodeJson([...next].toSorted());
     yield* sql`
       INSERT INTO context_kv (key, value, updated_at)
       VALUES (${KEY_WATCHDOG_MANAGED_TASK_IDS}, ${serialized}, ${updatedAt})
@@ -493,26 +499,30 @@ const makeContextStore = Effect.gen(function* () {
   });
 
   const getWatchdogQuietHours: ContextStoreShape["getWatchdogQuietHours"] = () =>
-    sql<{ readonly value: string }>`
-      SELECT value FROM context_kv WHERE key = ${KEY_WATCHDOG_QUIET_HOURS}
-    `.pipe(
-      NodeSqliteClient.readOnly,
-      Effect.map((rows) => parseQuietHours(rows[0]?.value)),
-    );
+    Ref.get(cachedQuietHours);
 
   const setWatchdogQuietHours: ContextStoreShape["setWatchdogQuietHours"] = Effect.fn(
     "ContextStore.setWatchdogQuietHours",
   )(function* (hours: WatchdogQuietHours) {
     if (!isValidHour(hours.startHour) || !isValidHour(hours.endHour)) return;
+    const normalized: WatchdogQuietHours = {
+      startHour: hours.startHour,
+      endHour: hours.endHour,
+    };
     const updatedAt = yield* nowIso();
-    const serialized = JSON.stringify({ startHour: hours.startHour, endHour: hours.endHour });
-    yield* sql`
-      INSERT INTO context_kv (key, value, updated_at)
-      VALUES (${KEY_WATCHDOG_QUIET_HOURS}, ${serialized}, ${updatedAt})
-      ON CONFLICT(key) DO UPDATE SET
-        value = excluded.value,
-        updated_at = excluded.updated_at
-    `;
+    const serialized = encodeJson(normalized);
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO context_kv (key, value, updated_at)
+          VALUES (${KEY_WATCHDOG_QUIET_HOURS}, ${serialized}, ${updatedAt})
+          ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at
+        `;
+        yield* Ref.set(cachedQuietHours, normalized);
+      }),
+    );
   });
 
   const getWatchdogState: ContextStoreShape["getWatchdogState"] = () => readWatchdogState();
@@ -656,6 +666,12 @@ const makeContextStore = Effect.gen(function* () {
       }),
     );
 
+  const withTimeZoneLock: ContextStoreShape["withTimeZoneLock"] = Effect.fn(
+    "ContextStore.withTimeZoneLock",
+  )(function* (effect) {
+    return yield* timeZoneLock.withPermits(1)(effect);
+  });
+
   return ContextStore.of({
     getUserTimeZone,
     setUserTimeZone,
@@ -663,7 +679,7 @@ const makeContextStore = Effect.gen(function* () {
     clearTimeZoneSyncPending,
     getPendingLegacyScheduleMigration,
     commitTimeZoneSync,
-    withTimeZoneLock: (effect) => timeZoneLock.withPermits(1)(effect),
+    withTimeZoneLock,
     getWatchdogManagedTaskIds,
     recordWatchdogManagedTaskId,
     commitWatchdogManagedTaskId,
