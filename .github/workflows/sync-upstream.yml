@@ -1,0 +1,124 @@
+# Counsel fork only. Mirrors pingdotgg/t3code main into origin/main, then
+# proposes merging it into context-mode as a PR (or files an issue on conflict).
+# Upstream changes touch .github/workflows, which GITHUB_TOKEN may not push:
+# set the UPSTREAM_SYNC_TOKEN secret (contents, pull requests, issues,
+# workflows: read/write on this repo).
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'GetCounsel-git/t3code'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+      UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: context-mode
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Mirror upstream main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream main
+          # Fast-forward only: main is an untouched mirror.
+          git push origin upstream/main:refs/heads/main
+
+      # Upstream ships many workflows that need its secrets and runners.
+      - name: Keep upstream workflows disabled
+        run: |
+          gh workflow list --all --json id,path,state \
+            --jq '.[] | select(.state == "active" and (.path | startswith(".github/workflows/")) and (.path | endswith("/sync-upstream.yml") | not) and (.path | endswith("/t3-context-release.yml") | not)) | .id' |
+            xargs -r -n1 gh workflow disable
+
+      - name: Merge into sync branch
+        id: merge
+        run: |
+          branch="sync/upstream-$(date -u +%F)"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "status=current" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git switch -c "$branch"
+          if git merge --no-edit upstream/main; then
+            echo "status=clean" >> "$GITHUB_OUTPUT"
+            git push --force origin "$branch"
+          else
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts.txt"
+            git merge --abort
+          fi
+
+      - name: Setup Vite+
+        if: steps.merge.outputs.status == 'clean'
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Typecheck and lint
+        id: checks
+        if: steps.merge.outputs.status == 'clean'
+        continue-on-error: true
+        run: |
+          set +e
+          vp run typecheck > "$RUNNER_TEMP/typecheck.log" 2>&1; tc=$?
+          vp run lint > "$RUNNER_TEMP/lint.log" 2>&1; lint=$?
+          echo "typecheck=$([ $tc = 0 ] && echo pass || echo FAIL)" >> "$GITHUB_OUTPUT"
+          echo "lint=$([ $lint = 0 ] && echo pass || echo FAIL)" >> "$GITHUB_OUTPUT"
+
+      - name: Open PR
+        if: steps.merge.outputs.status == 'clean'
+        env:
+          BRANCH: ${{ steps.merge.outputs.branch }}
+          TYPECHECK: ${{ steps.checks.outputs.typecheck || 'not run' }}
+          LINT: ${{ steps.checks.outputs.lint || 'not run' }}
+        run: |
+          {
+            echo "Merges upstream \`pingdotgg/t3code@$(git rev-parse --short upstream/main)\` into \`context-mode\`."
+            echo
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| \`vp run typecheck\` | $TYPECHECK |"
+            echo "| \`vp run lint\` | $LINT |"
+            echo
+            echo "Logs: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/body.md"
+          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            gh pr edit "$BRANCH" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base context-mode --head "$BRANCH" \
+              --title "Sync upstream ($(date -u +%F))" --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+      - name: Report conflicts
+        if: steps.merge.outputs.status == 'conflict'
+        run: |
+          {
+            echo "Merging upstream \`pingdotgg/t3code@$(git rev-parse --short upstream/main)\` into \`context-mode\` conflicts in:"
+            echo
+            sed 's/^/- `/; s/$/`/' "$RUNNER_TEMP/conflicts.txt"
+            echo
+            echo "\`origin/main\` is already synced. Resolve locally:"
+            echo '```sh'
+            echo "git fetch origin && git switch -c ${{ steps.merge.outputs.branch }} origin/context-mode && git merge origin/main"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "Upstream sync conflicts ($(date -u +%F))" --body-file "$RUNNER_TEMP/body.md"

@@ -1,0 +1,450 @@
+# Counsel fork only. Builds `t3-app` (apps/server `vp pack` bundle + runtime
+# externals manifest + vendored patched externals) on merges to `context-mode`,
+# publishes an immutable content-addressed tarball to S3, and atomically updates
+# `channels/canary.json` while preserving `.sidecar`.
+# Manual `workflow_dispatch` with `promote_stable=true` validates and promotes
+# `channels/canary.json` -> `channels/stable.json`.
+#
+# Required repository variables:
+#   CONTEXT_RELEASE_ROLE_ARN  IAM role ARN assumed via GitHub OIDC
+#   CONTEXT_RELEASE_BUCKET    S3 bucket holding t3-app/ and channels/*.json
+# Optional repository variables:
+#   CONTEXT_RELEASE_REGION    AWS region (defaults to us-east-1)
+name: T3 Context Release
+
+on:
+  push:
+    branches:
+      - context-mode
+    paths:
+      - "apps/server/**"
+      - "packages/**"
+      - "scripts/lib/cli-external-packages.ts"
+      - "scripts/lib/cli-assets.ts"
+      - "scripts/lib/public-config.ts"
+      - "scripts/lib/tagged-source-version.ts"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "vite.config.ts"
+      - ".github/workflows/t3-context-release.yml"
+      - ".github/actions/setup-ci-deps/**"
+  workflow_dispatch:
+    inputs:
+      promote_stable:
+        description: "Copy channels/canary.json to channels/stable.json instead of building a new canary"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  promote-stable:
+    name: Promote canary to stable
+    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && github.event_name == 'workflow_dispatch' && inputs.promote_stable
+    concurrency:
+      group: t3-context-release-promote
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate release configuration
+        env:
+          ROLE_ARN: ${{ vars.CONTEXT_RELEASE_ROLE_ARN }}
+          BUCKET: ${{ vars.CONTEXT_RELEASE_BUCKET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::Repository variable CONTEXT_RELEASE_ROLE_ARN is not set." >&2
+            exit 1
+          fi
+          if [ -z "$BUCKET" ]; then
+            echo "::error::Repository variable CONTEXT_RELEASE_BUCKET is not set." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.CONTEXT_RELEASE_ROLE_ARN }}
+          aws-region: ${{ vars.CONTEXT_RELEASE_REGION || 'us-east-1' }}
+
+      - name: Validate and promote canary.json to stable.json
+        env:
+          BUCKET: ${{ vars.CONTEXT_RELEASE_BUCKET }}
+        run: |
+          set -euo pipefail
+          CANARY_JSON="$RUNNER_TEMP/canary.json"
+          CANARY_ERR="$RUNNER_TEMP/canary-get.err"
+          STABLE_JSON="$RUNNER_TEMP/stable.json"
+          STABLE_ERR="$RUNNER_TEMP/stable-get.err"
+          PUT_ERR="$RUNNER_TEMP/stable-put.err"
+          rm -f "$CANARY_JSON" "$CANARY_ERR" "$STABLE_JSON" "$STABLE_ERR" "$PUT_ERR"
+
+          if ! CANARY_ETAG="$(aws s3api get-object \
+            --bucket "$BUCKET" \
+            --key "channels/canary.json" \
+            "$CANARY_JSON" \
+            --query ETag \
+            --output text 2>"$CANARY_ERR")"; then
+            echo "Failed to read s3://${BUCKET}/channels/canary.json:" >&2
+            cat "$CANARY_ERR" >&2
+            exit 1
+          fi
+          if [ -z "$CANARY_ETAG" ] || [ "$CANARY_ETAG" = "None" ]; then
+            echo "Failed to obtain ETag for s3://${BUCKET}/channels/canary.json" >&2
+            exit 1
+          fi
+
+          if ! jq -e '
+            def valid_component:
+              (type == "object")
+              and ((.sha | type == "string") and (.sha | test("^[A-Za-z0-9._-]+$")))
+              and ((.key | type == "string") and (.key | length > 0))
+              and ((.sha256 | type == "string") and (.sha256 | test("^[0-9a-f]{64}$")));
+
+            (type == "object")
+            and (has("t3") or has("sidecar"))
+            and ((has("t3") | not) or (.t3 | valid_component))
+            and ((has("sidecar") | not) or (.sidecar | valid_component))
+          ' "$CANARY_JSON" >/dev/null; then
+            echo "::error::Invalid channels/canary.json manifest." >&2
+            cat "$CANARY_JSON" >&2
+            exit 1
+          fi
+
+          for comp in t3 sidecar; do
+            if jq -e --arg c "$comp" 'has($c)' "$CANARY_JSON" >/dev/null; then
+              k="$(jq -r --arg c "$comp" '.[$c].key' "$CANARY_JSON")"
+              echo "Verifying s3://${BUCKET}/${k} (${comp})..."
+              aws s3api head-object --bucket "$BUCKET" --key "$k" >/dev/null
+            fi
+          done
+
+          STABLE_ETAG=""
+          if STABLE_ETAG="$(aws s3api get-object \
+            --bucket "$BUCKET" \
+            --key "channels/stable.json" \
+            "$STABLE_JSON" \
+            --query ETag \
+            --output text 2>"$STABLE_ERR")"; then
+            if [ -z "$STABLE_ETAG" ] || [ "$STABLE_ETAG" = "None" ]; then
+              echo "Failed to obtain ETag for s3://${BUCKET}/channels/stable.json" >&2
+              exit 1
+            fi
+            jq -e 'type == "object"' "$STABLE_JSON" >/dev/null
+            for comp in t3 sidecar; do
+              if jq -e --arg c "$comp" 'has($c) and .[$c] != null' "$STABLE_JSON" >/dev/null \
+                && ! jq -e --arg c "$comp" 'has($c)' "$CANARY_JSON" >/dev/null; then
+                echo "::error::Refusing to promote: channels/stable.json has .${comp} but channels/canary.json is missing .${comp}." >&2
+                exit 1
+              fi
+            done
+          elif grep -qE '\((NoSuchKey|AccessDenied)\)' "$STABLE_ERR"; then
+            STABLE_ETAG=""
+          else
+            echo "Failed to read s3://${BUCKET}/channels/stable.json:" >&2
+            cat "$STABLE_ERR" >&2
+            exit 1
+          fi
+
+          PUT_ARGS=(
+            --bucket "$BUCKET"
+            --key "channels/stable.json"
+            --body "$CANARY_JSON"
+            --content-type "application/json"
+            --cache-control "no-store"
+          )
+          if [ -n "$STABLE_ETAG" ]; then
+            PUT_ARGS+=(--if-match "$STABLE_ETAG")
+          else
+            PUT_ARGS+=(--if-none-match "*")
+          fi
+
+          if ! aws s3api put-object "${PUT_ARGS[@]}" >/dev/null 2>"$PUT_ERR"; then
+            echo "Failed to write s3://${BUCKET}/channels/stable.json:" >&2
+            cat "$PUT_ERR" >&2
+            exit 1
+          fi
+
+          echo "Promoted s3://${BUCKET}/channels/canary.json -> s3://${BUCKET}/channels/stable.json:"
+          cat "$CANARY_JSON"
+          {
+            echo "### Promoted canary -> stable"
+            echo ""
+            echo '```json'
+            cat "$CANARY_JSON"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish-canary:
+    name: Build and publish t3-app canary
+    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
+    concurrency:
+      group: t3-context-release-canary
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate release configuration
+        env:
+          ROLE_ARN: ${{ vars.CONTEXT_RELEASE_ROLE_ARN }}
+          BUCKET: ${{ vars.CONTEXT_RELEASE_BUCKET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROLE_ARN" ]; then
+            echo "::error::Repository variable CONTEXT_RELEASE_ROLE_ARN is not set." >&2
+            exit 1
+          fi
+          if [ -z "$BUCKET" ]; then
+            echo "::error::Repository variable CONTEXT_RELEASE_BUCKET is not set." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=. --filter=t3...
+
+      - name: Build and package t3-app
+        id: build
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:10}"
+          if [ "${#SHORT_SHA}" -ne 10 ]; then
+            echo "Expected 40-char GITHUB_SHA, got '${GITHUB_SHA}'" >&2
+            exit 1
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          vp run --filter t3 build:bundle
+          test -f apps/server/dist/bin.mjs || { echo "missing apps/server/dist/bin.mjs" >&2; exit 1; }
+
+          WORK_DIR="$WORK" node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import fs from "node:fs";
+            import { createRequire } from "node:module";
+            import path from "node:path";
+            import { selectCliRuntimeExternalDependencies } from "./scripts/lib/cli-external-packages.ts";
+
+            const workDir = process.env.WORK_DIR;
+            if (!workDir) {
+              console.error("WORK_DIR is not set");
+              process.exit(1);
+            }
+
+            const requireFromServer = createRequire(path.resolve("apps/server/package.json"));
+            const YAML = requireFromServer("yaml");
+
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const workspaceYaml = fs.existsSync("pnpm-workspace.yaml")
+              ? (YAML.parse(fs.readFileSync("pnpm-workspace.yaml", "utf8")) ?? {})
+              : {};
+
+            const patchedMap = {
+              ...(workspaceYaml.patchedDependencies ?? {}),
+              ...(rootPkg.pnpm?.patchedDependencies ?? {}),
+            };
+            const patchedPackages = new Set();
+            for (const patchKey of Object.keys(patchedMap)) {
+              const versionSep = patchKey.lastIndexOf("@");
+              patchedPackages.add(versionSep > 0 ? patchKey.slice(0, versionSep) : patchKey);
+            }
+
+            const server = JSON.parse(fs.readFileSync("apps/server/package.json", "utf8"));
+            const wanted = selectCliRuntimeExternalDependencies({
+              ...server.dependencies,
+              ...server.optionalDependencies,
+            });
+
+            const vendorDir = path.join(workDir, "vendor");
+            const dependencies = {};
+            const vendored = [];
+
+            for (const name of Object.keys(wanted).sort()) {
+              const pkgDir = path.join("apps/server/node_modules", name);
+              const manifestPath = path.join(pkgDir, "package.json");
+              if (!fs.existsSync(manifestPath)) {
+                console.error(`missing external package ${name}: ${manifestPath} not found`);
+                process.exit(1);
+              }
+              const version = JSON.parse(fs.readFileSync(manifestPath, "utf8")).version;
+              if (typeof version !== "string" || version.length === 0) {
+                console.error(`invalid version in ${manifestPath}`);
+                process.exit(1);
+              }
+
+              if (patchedPackages.has(name)) {
+                fs.mkdirSync(vendorDir, { recursive: true });
+                const packTmp = fs.mkdtempSync(path.join(workDir, "pack-"));
+                const realPkgDir = fs.realpathSync(pkgDir);
+                execFileSync("vp", ["pm", "pack", "--pack-destination", packTmp, "--", "--ignore-scripts"], {
+                  cwd: realPkgDir,
+                  stdio: ["ignore", "inherit", "inherit"],
+                });
+                const tgzFiles = fs.readdirSync(packTmp).filter((f) => f.endsWith(".tgz"));
+                if (tgzFiles.length !== 1) {
+                  console.error(`expected 1 tarball from npm pack for ${name}, got ${tgzFiles.length}`);
+                  process.exit(1);
+                }
+                const safeName = name.replace(/^@/, "").replaceAll("/", "__");
+                const destAbs = path.join(vendorDir, `${safeName}.tgz`);
+                if (fs.existsSync(destAbs)) {
+                  console.error(`duplicate vendored tarball path: ${destAbs}`);
+                  process.exit(1);
+                }
+                fs.renameSync(path.join(packTmp, tgzFiles[0]), destAbs);
+                fs.rmSync(packTmp, { recursive: true, force: true });
+                dependencies[name] = `file:./vendor/${safeName}.tgz`;
+                vendored.push(`${name}@${version}`);
+              } else {
+                dependencies[name] = version;
+              }
+            }
+
+            fs.writeFileSync(
+              path.join(workDir, "package.json"),
+              `${JSON.stringify({ name: "context-t3-app", private: true, type: "module", dependencies }, null, 2)}\n`,
+            );
+            console.error(`vendored patched externals: ${vendored.join(", ") || "(none)"}`);
+          '
+          echo "runtime externals: $(jq -c .dependencies "$WORK/package.json")"
+
+          TAR_ARGS=(-C apps/server dist -C "$WORK" package.json)
+          if [ -d "$WORK/vendor" ]; then
+            TAR_ARGS+=(vendor)
+          fi
+          COPYFILE_DISABLE=1 tar -czf "$WORK/t3-app.tar.gz" "${TAR_ARGS[@]}"
+          SHA256="$(sha256sum "$WORK/t3-app.tar.gz" | awk '{print $1}')"
+
+          TARBALL_NAME="t3-app-${SHORT_SHA}-${SHA256:0:16}.tar.gz"
+          S3_KEY="t3-app/${TARBALL_NAME}"
+          TARBALL_PATH="$RUNNER_TEMP/$TARBALL_NAME"
+          mv "$WORK/t3-app.tar.gz" "$TARBALL_PATH"
+
+          {
+            echo "short_sha=$SHORT_SHA"
+            echo "tarball_name=$TARBALL_NAME"
+            echo "tarball_path=$TARBALL_PATH"
+            echo "s3_key=$S3_KEY"
+            echo "sha256=$SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.CONTEXT_RELEASE_ROLE_ARN }}
+          aws-region: ${{ vars.CONTEXT_RELEASE_REGION || 'us-east-1' }}
+
+      - name: Upload tarball and update channels/canary.json
+        env:
+          BUCKET: ${{ vars.CONTEXT_RELEASE_BUCKET }}
+          SHORT_SHA: ${{ steps.build.outputs.short_sha }}
+          TARBALL_PATH: ${{ steps.build.outputs.tarball_path }}
+          S3_KEY: ${{ steps.build.outputs.s3_key }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          PUT_TARBALL_ERR="$RUNNER_TEMP/put-tarball.err"
+          rm -f "$PUT_TARBALL_ERR"
+
+          if aws s3api put-object \
+            --bucket "$BUCKET" \
+            --key "$S3_KEY" \
+            --body "$TARBALL_PATH" \
+            --content-type "application/gzip" \
+            --if-none-match "*" \
+            >/dev/null 2>"$PUT_TARBALL_ERR"; then
+            echo "Uploaded s3://${BUCKET}/${S3_KEY}"
+          elif grep -qE '\((PreconditionFailed|ConditionalRequestConflict)\)' "$PUT_TARBALL_ERR"; then
+            echo "s3://${BUCKET}/${S3_KEY} already exists; verifying with head-object..." >&2
+            aws s3api head-object --bucket "$BUCKET" --key "$S3_KEY" >/dev/null
+          else
+            echo "Failed to upload s3://${BUCKET}/${S3_KEY}:" >&2
+            cat "$PUT_TARBALL_ERR" >&2
+            exit 1
+          fi
+
+          UPDATED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          EXISTING_JSON="$RUNNER_TEMP/canary-existing.json"
+          NEXT_JSON="$RUNNER_TEMP/canary-next.json"
+          GET_ERR="$RUNNER_TEMP/canary-get.err"
+          PUT_ERR="$RUNNER_TEMP/canary-put.err"
+
+          for attempt in 1 2 3 4 5; do
+            rm -f "$EXISTING_JSON" "$NEXT_JSON" "$GET_ERR" "$PUT_ERR"
+            ETAG=""
+            if ETAG="$(aws s3api get-object \
+              --bucket "$BUCKET" \
+              --key "channels/canary.json" \
+              "$EXISTING_JSON" \
+              --query ETag \
+              --output text 2>"$GET_ERR")"; then
+              if [ -z "$ETAG" ] || [ "$ETAG" = "None" ]; then
+                echo "Failed to obtain ETag for s3://${BUCKET}/channels/canary.json" >&2
+                exit 1
+              fi
+              jq -e 'type == "object"' "$EXISTING_JSON" >/dev/null
+            elif grep -qE '\((NoSuchKey|AccessDenied)\)' "$GET_ERR"; then
+              ETAG=""
+              printf '{}\n' > "$EXISTING_JSON"
+            else
+              echo "Failed to read s3://${BUCKET}/channels/canary.json:" >&2
+              cat "$GET_ERR" >&2
+              exit 1
+            fi
+
+            jq \
+              --arg sha "$SHORT_SHA" \
+              --arg key "$S3_KEY" \
+              --arg sha256 "$SHA256" \
+              --arg updatedAt "$UPDATED_AT" \
+              '.t3 = { sha: $sha, key: $key, sha256: $sha256, updatedAt: $updatedAt }' \
+              "$EXISTING_JSON" > "$NEXT_JSON"
+
+            PUT_ARGS=(
+              --bucket "$BUCKET"
+              --key "channels/canary.json"
+              --body "$NEXT_JSON"
+              --content-type "application/json"
+              --cache-control "no-store"
+            )
+            if [ -n "$ETAG" ]; then
+              PUT_ARGS+=(--if-match "$ETAG")
+            else
+              PUT_ARGS+=(--if-none-match "*")
+            fi
+
+            if aws s3api put-object "${PUT_ARGS[@]}" >/dev/null 2>"$PUT_ERR"; then
+              echo "Updated s3://${BUCKET}/channels/canary.json:"
+              cat "$NEXT_JSON"
+              {
+                echo "### Published t3-app canary"
+                echo ""
+                echo "- **Artifact:** \`s3://${BUCKET}/${S3_KEY}\`"
+                echo "- **SHA256:** \`${SHA256}\`"
+                echo ""
+                echo '```json'
+                cat "$NEXT_JSON"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            elif grep -qE '\((PreconditionFailed|ConditionalRequestConflict)\)' "$PUT_ERR"; then
+              echo "Concurrent update to channels/canary.json (attempt ${attempt}/5), retrying..." >&2
+              sleep "$attempt"
+            else
+              echo "Failed to write s3://${BUCKET}/channels/canary.json:" >&2
+              cat "$PUT_ERR" >&2
+              exit 1
+            fi
+          done
+
+          echo "Exceeded retries updating s3://${BUCKET}/channels/canary.json" >&2
+          exit 1

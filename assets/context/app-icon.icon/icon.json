@@ -1,0 +1,61 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.96745,0.95137,0.92627,1.00000",
+          "srgb:0.91373,0.90235,0.88431,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.325,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.675,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": "system-dark"
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name-specializations": [
+            {
+              "value": "stones-light.png"
+            },
+            {
+              "appearance": "dark",
+              "value": "stones-dark.png"
+            },
+            {
+              "appearance": "tinted",
+              "value": "stones-dark.png"
+            }
+          ],
+          "name": "Stones"
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0.5
+      },
+      "specular": false,
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": ["macOS"]
+  }
+}
