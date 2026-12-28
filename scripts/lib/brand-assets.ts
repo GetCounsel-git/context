@@ -9,6 +9,14 @@ export const BRAND_ASSET_PATHS = {
   contextMacIconPng: "assets/context/macos-1024.png",
   contextMacIconComposerProject: "assets/context/app-icon.icon",
   contextMacIcon16Png: "assets/context/macos-16.png",
+  contextLinuxIconPng: "assets/context/universal-1024.png",
+  contextWindowsIconIco: "assets/context/windows.ico",
+  contextWebFaviconIco: "assets/context/web-favicon.ico",
+  contextWebFavicon16Png: "assets/context/web-favicon-16x16.png",
+  contextWebFavicon32Png: "assets/context/web-favicon-32x32.png",
+  contextWebAppleTouchIconPng: "assets/context/web-apple-touch-180.png",
+  contextWebIcon192Png: "assets/context/web-icon-192x192.png",
+  contextWebIcon512Png: "assets/context/web-icon-512x512.png",
   productionLinuxIconPng: "assets/prod/black-universal-1024.png",
   productionWindowsIconIco: "assets/prod/t3-black-windows.ico",
   productionWebFaviconIco: "assets/prod/t3-black-web-favicon.ico",
@@ -40,7 +48,7 @@ export const BRAND_ASSET_PATHS = {
   developmentWebIcon512Png: "assets/dev/blueprint-web-icon-512x512.png",
 } as const;
 
-export type WebAssetBrand = "development" | "nightly" | "production";
+export type WebAssetBrand = "context" | "development" | "nightly" | "production";
 
 export const WEB_ASSET_CHANNELS = ["latest", "nightly"] as const;
 
@@ -65,6 +73,14 @@ const WEB_ICON_TARGET_FILENAMES = {
 } as const;
 
 const WEB_ICON_SOURCE_PATHS_BY_BRAND = {
+  context: {
+    faviconIco: BRAND_ASSET_PATHS.contextWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.contextWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.contextWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.contextWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.contextWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.contextWebIcon512Png,
+  },
   development: {
     faviconIco: BRAND_ASSET_PATHS.developmentWebFaviconIco,
     favicon16Png: BRAND_ASSET_PATHS.developmentWebFavicon16Png,

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
@@ -15,6 +16,7 @@ import { DEVELOPMENT_ICON_OVERRIDES } from "../../../scripts/lib/brand-assets.ts
 import { cliAssets } from "../../../scripts/lib/cli-assets.ts";
 import { findEsmImportsOfExternalPackages } from "../../../scripts/lib/cli-executable-imports.ts";
 import rootPackageJson from "../../../package.json" with { type: "json" };
+import { APP_BRAND_ENV_VAR, isContextAppBrand, resolveAppBrand } from "@t3tools/shared/appBrand";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import {
   ServerCliBootstrapTooLargeError,
@@ -95,7 +97,12 @@ const buildCmd = Command.make(
 
       if (yield* fs.exists(webDist)) {
         yield* fs.copy(webDist, clientTarget);
-        yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
+        const appBrand = resolveAppBrand(
+          Option.getOrUndefined(yield* Config.String(APP_BRAND_ENV_VAR).pipe(Config.option)),
+        );
+        if (!isContextAppBrand(appBrand)) {
+          yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
+        }
         yield* Effect.log("[cli] Bundled web app into dist/client");
       } else {
         yield* Effect.logWarning("[cli] Web dist not found. Skipping client bundle.");

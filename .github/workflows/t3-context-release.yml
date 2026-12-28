@@ -808,11 +808,22 @@ jobs:
           IS_PRERELEASE: ${{ needs.desktop-macos-preflight.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          db_migration="$(node -e '
+            const fs = require("node:fs");
+            const source = fs.readFileSync("apps/server/src/persistence/Migrations.ts", "utf8");
+            const start = source.indexOf("const migrationEntries = [");
+            const end = source.indexOf("] as const", start);
+            if (start === -1 || end === -1) throw new Error("migrationEntries block not found");
+            const ids = [...source.slice(start, end).matchAll(/\[\s*(\d+)\s*,/g)].map((m) => Number(m[1]));
+            if (ids.length === 0) throw new Error("No migration ids found");
+            process.stdout.write(String(Math.max(...ids)));
+          ')"
           release_args=(
             release create "$TAG"
             release-assets/*
             --target "$GITHUB_SHA"
             --title "Context ${TAG}"
+            --notes "<!-- context-database-migration: ${db_migration} -->"
             --generate-notes
           )
           if [ "$IS_PRERELEASE" = "true" ]; then

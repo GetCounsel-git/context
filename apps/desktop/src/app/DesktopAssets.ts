@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { DESKTOP_BRAND } from "./DesktopBrand.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 export interface DesktopIconPaths {
@@ -62,6 +63,11 @@ const resolveResourcePath = Effect.fn("desktop.assets.resolveResourcePath")(func
 });
 
 const sourceTreeIconFileNames = {
+  context: {
+    ico: "windows.ico",
+    macPng: "macos-1024.png",
+    universalPng: "universal-1024.png",
+  },
   dev: {
     ico: "blueprint-windows.ico",
     macPng: "blueprint-macos-1024.png",
@@ -79,7 +85,8 @@ function resolveSourceTreeIconPath(
   ext: keyof DesktopIconPaths,
 ): string | undefined {
   if (environment.isPackaged || ext === "icns") return undefined;
-  const brand = environment.isDevelopment ? "dev" : "prod";
+  const brand =
+    DESKTOP_BRAND.baseName === "Context" ? "context" : environment.isDevelopment ? "dev" : "prod";
   const fileNames = sourceTreeIconFileNames[brand];
   const fileName =
     ext === "ico"
@@ -97,12 +104,6 @@ const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
   DesktopAssetProbeError,
   FileSystem.FileSystem | DesktopEnvironment.DesktopEnvironment
 > {
-  if (ext === "png") {
-    const contextIcon = yield* resolveResourcePath("context-icon.png");
-    if (Option.isSome(contextIcon)) {
-      return contextIcon;
-    }
-  }
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const sourceTreeIconPath = resolveSourceTreeIconPath(environment, ext);
@@ -122,7 +123,16 @@ const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
     }
   }
 
-  return yield* resolveResourcePath(`icon.${ext}`);
+  const packagedIcon = yield* resolveResourcePath(`icon.${ext}`);
+  if (Option.isSome(packagedIcon)) {
+    return packagedIcon;
+  }
+
+  if (ext === "png" && DESKTOP_BRAND.baseName === "Context") {
+    return yield* resolveResourcePath("context-icon.png");
+  }
+
+  return Option.none<string>();
 });
 
 /** @public */

@@ -47,6 +47,7 @@
     "./editor": "./src/editor.ts",
     "./shell": "./src/shell.ts",
     "./appImageRuntimeEnv": "./src/appImageRuntimeEnv.ts",
+    "./appBrand": "./src/appBrand.ts",
     "./serverAuthEnv": "./src/serverAuthEnv.ts",
     "./windowsSystem": "./src/windowsSystem.ts",
     "./envTrampoline": "./src/envTrampoline.ts",

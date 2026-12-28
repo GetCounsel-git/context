@@ -16,6 +16,12 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
+import {
+  APP_BRAND_ENV_VAR,
+  isContextAppBrand,
+  resolveAppBrand,
+  type AppBrand,
+} from "@t3tools/shared/appBrand";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -2967,16 +2973,41 @@ export function isDesktopPreviewVersion(version: string): boolean {
   return /-pr\./.test(version) || /-preview\.\d{8}\.\d+$/.test(version);
 }
 
-export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
+export function resolveDesktopWebAssetBrand(
+  version: string,
+  appBrand: AppBrand = resolveAppBrand(process.env[APP_BRAND_ENV_VAR]),
+): WebAssetBrand {
+  if (isContextAppBrand(appBrand)) {
+    return "context";
+  }
   return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version));
 }
 
-// Every channel ships the Context icon; the product name tells nightly builds apart.
-export function resolveDesktopBuildIconAssets(): DesktopBuildIconAssets {
+// Every Context channel ships the Context icon set; upstream T3 builds keep T3's channel icons.
+export function resolveDesktopBuildIconAssets(
+  version = "",
+  appBrand: AppBrand = resolveAppBrand(process.env[APP_BRAND_ENV_VAR]),
+): DesktopBuildIconAssets {
+  if (isContextAppBrand(appBrand)) {
+    return {
+      macIconPng: BRAND_ASSET_PATHS.contextMacIconPng,
+      macIcon16Png: BRAND_ASSET_PATHS.contextMacIcon16Png,
+      macIconComposerProject: BRAND_ASSET_PATHS.contextMacIconComposerProject,
+      linuxIconPng: BRAND_ASSET_PATHS.contextLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.contextWindowsIconIco,
+    };
+  }
+  if (resolveDesktopUpdateChannel(version) === "nightly") {
+    return {
+      macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
+      macIconComposerProject: BRAND_ASSET_PATHS.nightlyIconComposerProject,
+      linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+    };
+  }
   return {
-    macIconPng: BRAND_ASSET_PATHS.contextMacIconPng,
-    macIcon16Png: BRAND_ASSET_PATHS.contextMacIcon16Png,
-    macIconComposerProject: BRAND_ASSET_PATHS.contextMacIconComposerProject,
+    macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
+    macIconComposerProject: BRAND_ASSET_PATHS.productionIconComposerProject,
     linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
     windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
   };
@@ -4081,7 +4112,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
-  const iconAssets = resolveDesktopBuildIconAssets();
+  const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
   const stageRoot = yield* mkdir({

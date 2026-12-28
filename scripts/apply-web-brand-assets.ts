@@ -2,6 +2,7 @@
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -9,6 +10,7 @@ import * as Path from "effect/Path";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
+import { APP_BRAND_ENV_VAR, isContextAppBrand, resolveAppBrand } from "@t3tools/shared/appBrand";
 import {
   resolveWebAssetBrandForChannel,
   resolveWebIconOverrides,
@@ -17,6 +19,7 @@ import {
 } from "./lib/brand-assets.ts";
 
 const WEB_ASSET_BRANDS = [
+  "context",
   "development",
   "nightly",
   "production",
@@ -55,15 +58,23 @@ export const applyWebBrandAssetsCommand = Command.make(
     ),
   },
   ({ brand, channel, targetDirectory }) =>
-    applyWebBrandAssets(
-      Option.getOrElse(brand, () =>
-        Option.match(channel, {
-          onNone: () => "production" as const,
-          onSome: resolveWebAssetBrandForChannel,
-        }),
-      ),
-      Option.getOrElse(targetDirectory, () => "apps/web/dist"),
-    ),
+    Effect.gen(function* () {
+      const appBrand = resolveAppBrand(
+        Option.getOrUndefined(yield* Config.String(APP_BRAND_ENV_VAR).pipe(Config.option)),
+      );
+      const resolvedBrand = Option.getOrElse(brand, () =>
+        isContextAppBrand(appBrand)
+          ? ("context" as const)
+          : Option.match(channel, {
+              onNone: () => "production" as const,
+              onSome: resolveWebAssetBrandForChannel,
+            }),
+      );
+      yield* applyWebBrandAssets(
+        resolvedBrand,
+        Option.getOrElse(targetDirectory, () => "apps/web/dist"),
+      );
+    }),
 ).pipe(Command.withDescription("Copy web brand assets into a built hosted web app."));
 
 if (import.meta.main) {

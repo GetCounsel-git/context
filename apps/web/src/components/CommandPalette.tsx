@@ -110,6 +110,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 import { useStore } from "zustand";
 
+import { IS_CONTEXT_BRAND } from "../branding";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
@@ -1672,7 +1673,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (!isContextMode && triageEnvironmentId !== null && canTriage) {
+  if (!IS_CONTEXT_BRAND && !isContextMode && triageEnvironmentId !== null && canTriage) {
     actionItems.push({
       kind: "action",
       value: "action:triage",

@@ -143,6 +143,14 @@ export function cliReleaseIndexPageUrl(page: number, pageSize = 100): string {
   return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases?per_page=${pageSize}&page=${page}`;
 }
 
+export function cliReleaseLatestUrl(): string {
+  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases/latest`;
+}
+
+export function cliReleaseByTagUrl(version: string): string {
+  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases/tags/v${encodeURIComponent(version)}`;
+}
+
 /** Draft assets are not publicly downloadable; include them only when authenticated. */
 export function newestCliReleaseVersion(
   releases: ReadonlyArray<{
@@ -170,4 +178,18 @@ const decodeNpmReleaseMigrationManifest = Schema.decodeUnknownOption(NpmReleaseM
 export function npmReleaseDatabaseMigration(manifest: unknown): number | undefined {
   return Option.getOrUndefined(decodeNpmReleaseMigrationManifest(manifest))?.t3code
     .databaseMigration;
+}
+
+const CONTEXT_RELEASE_DATABASE_MIGRATION_PATTERN =
+  /<!--\s*context-database-migration:\s*(\d+)\s*-->/;
+
+/** Highest database migration recorded in a Context GitHub Release body, if present. */
+export function contextReleaseDatabaseMigration(
+  body: string | null | undefined,
+): number | undefined {
+  if (!body) return undefined;
+  const raw = CONTEXT_RELEASE_DATABASE_MIGRATION_PATTERN.exec(body)?.[1];
+  if (raw === undefined) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
 }
