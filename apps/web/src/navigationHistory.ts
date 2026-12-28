@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
 
+import { isForwardEntryDismissed } from "./components/sidebar/mainAppLocation";
+
 export type HistoryDirection = "back" | "forward";
 
 function subscribeToNavigationHistory(onChange: () => void): () => void {
@@ -8,7 +10,8 @@ function subscribeToNavigationHistory(onChange: () => void): () => void {
 }
 
 export function canNavigateHistory(direction: HistoryDirection): boolean {
-  return direction === "back" ? window.navigation.canGoBack : window.navigation.canGoForward;
+  if (direction === "back") return window.navigation.canGoBack;
+  return window.navigation.canGoForward && !isForwardEntryDismissed();
 }
 
 export function navigateHistory(direction: HistoryDirection) {

@@ -74,6 +74,13 @@ function dismissAppModalEntries(keys: readonly string[]) {
   } catch {}
 }
 
+/** Whether Forward leads to a modal that was closed, which only returns to the current page. */
+export function isForwardEntryDismissed(): boolean {
+  const { currentEntry } = window.navigation;
+  const next = currentEntry && window.navigation.entries()[currentEntry.index + 1];
+  return next != null && readDismissedAppModalEntryKeys().includes(next.key);
+}
+
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
@@ -166,7 +173,14 @@ export function useCloseAppModal() {
     // Stepping back past this document's first entry reloads the page, so return to that entry
     // itself: the modal stays a forward stop rather than becoming a duplicate back stop.
     if (returnIndex === initialHistoryIndex) {
-      dismissAppModalEntries(appModalEntryKeys);
+      // Router keys are unreadable until an entry is visited; the browser's key lets Forward be
+      // disabled ahead of time.
+      const navigation = window.navigation as Navigation | undefined;
+      const firstModalIndex = (navigation?.currentEntry?.index ?? Number.NaN) - steps + 1;
+      const firstModalKey = navigation?.entries()[firstModalIndex]?.key;
+      dismissAppModalEntries(
+        firstModalKey ? [...appModalEntryKeys, firstModalKey] : appModalEntryKeys,
+      );
       return router.history.go(-steps);
     }
     // Go back to the entry before the return page and push it again: only a push drops the

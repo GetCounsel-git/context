@@ -84,8 +84,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           <SidebarBrand onBackdrop={backdropVariant !== null} />
           {isElectron ? (
             <div className="hidden items-center md:flex">
-              <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
-              <HistoryNavigationButton direction="forward" onBackdrop={backdropVariant !== null} />
+              <HistoryNavigationButtons
+                variant={backdropVariant !== null ? "media-navigation" : "ghost"}
+              />
             </div>
           ) : null}
         </div>
@@ -128,12 +129,32 @@ export function SidebarBrandWidthProbe({
   );
 }
 
+type HistoryNavigationVariant = "ghost" | "ghost-muted" | "media-navigation";
+
+function HistoryNavigationButtons({ variant }: { variant: HistoryNavigationVariant }) {
+  return (
+    <>
+      <HistoryNavigationButton direction="back" variant={variant} />
+      <HistoryNavigationButton direction="forward" variant={variant} />
+    </>
+  );
+}
+
+/** Back and Forward beside the window controls, for a window without the thread sidebar. */
+export function TitlebarHistoryNavigation() {
+  return (
+    <div className="pointer-events-auto flex gap-1" data-titlebar-history-navigation="">
+      <HistoryNavigationButtons variant="ghost-muted" />
+    </div>
+  );
+}
+
 function HistoryNavigationButton({
   direction,
-  onBackdrop,
+  variant,
 }: {
   direction: HistoryDirection;
-  onBackdrop: boolean;
+  variant: HistoryNavigationVariant;
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const enabled = useCanNavigateHistory(direction);
@@ -151,12 +172,12 @@ function HistoryNavigationButton({
           aria-label={label}
           className={cn(
             "[-webkit-app-region:no-drag]",
-            onBackdrop && "relative top-auto translate-y-0",
+            variant === "media-navigation" && "relative top-auto translate-y-0",
           )}
           disabled={!enabled}
           onClick={() => navigateHistory(direction)}
           size="icon-sm"
-          variant={onBackdrop ? "media-navigation" : "ghost"}
+          variant={variant}
         />
       }
       label={
@@ -167,7 +188,7 @@ function HistoryNavigationButton({
       }
       side="bottom"
     >
-      <Icon className="size-3.5" />
+      <Icon className={variant === "ghost-muted" ? "size-4" : "size-3.5"} />
     </SharedTooltipTrigger>
   );
 }
