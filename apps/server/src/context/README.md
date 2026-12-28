@@ -1,12 +1,7 @@
-# Context Mode (Counsel fork)
+# Context
 
-This fork lives at `GetCounsel-git/t3code` (private) and keeps two branches:
+Context is developed in `GetCounsel-git/context` on a single primary branch:
 
-- `main` — untouched mirror of `pingdotgg/t3code` `main`. Never commit here.
-- `context-mode` — Counsel's Context Mode (`T3CODE_CONTEXT_MODE=1`) on top of upstream. Default branch; all our work targets it.
+- `main` — default branch; all Context changes target `main`.
 
-`.github/workflows/sync-upstream.yml` runs every Monday 14:00 UTC (or on demand): it fast-forwards `main`
-to upstream, merges it into a `sync/upstream-YYYY-MM-DD` branch, runs typecheck and lint, and opens a PR
-against `context-mode`. On conflict it opens an issue listing the files instead.
-
-Locally: `origin` = our fork, `upstream` = `pingdotgg/t3code` (fetch only).
+`.github/workflows/t3-context-release.yml` builds and publishes Context releases from `main`.

@@ -1,28 +1,52 @@
-# Counsel fork only. Builds `t3-app` (apps/server `vp pack` bundle + runtime
-# externals manifest + vendored patched externals) on merges to `context-mode`,
-# publishes an immutable content-addressed tarball to S3, and atomically updates
-# `channels/canary.json` while preserving `.sidecar`.
-# Manual `workflow_dispatch` with `promote_stable=true` validates and promotes
-# `channels/canary.json` -> `channels/stable.json`.
+# Context release workflow.
+# 1. Server runtime (`publish-canary`): builds `t3-app` (apps/server `vp pack`
+#    bundle + runtime externals manifest + vendored patched externals) on merges
+#    to `main`, publishes an immutable content-addressed tarball to S3, and
+#    atomically updates `channels/canary.json` while preserving `.sidecar`.
+#    Manual `workflow_dispatch` with `promote_stable=true` validates and
+#    promotes `channels/canary.json` -> `channels/stable.json`.
+# 2. Signed & notarized macOS desktop app (`desktop-macos*`): builds arm64 and
+#    x64 DMG + zip + merged electron-updater manifest (`nightly-mac.yml` on
+#    merges to `main`, or `latest-mac.yml` on manual `workflow_dispatch` with
+#    `bump: patch|minor|major` and `promote_stable: false`) and publishes a
+#    GitHub Release on `GetCounsel-git/context`. Skips gracefully with a notice
+#    when Apple signing secrets are absent.
 #
-# Required repository variables:
+# Required repository variables (S3 server runtime):
 #   CONTEXT_RELEASE_ROLE_ARN  IAM role ARN assumed via GitHub OIDC
 #   CONTEXT_RELEASE_BUCKET    S3 bucket holding t3-app/ and channels/*.json
 # Optional repository variables:
 #   CONTEXT_RELEASE_REGION    AWS region (defaults to us-east-1)
+#
+# Required repository secrets (signed & notarized macOS desktop build):
+#   CSC_LINK                  Base64-encoded Developer ID Application .p12
+#   CSC_KEY_PASSWORD          Password for CSC_LINK
+#   APPLE_API_KEY             App Store Connect API .p8 key contents
+#   APPLE_API_KEY_ID          App Store Connect API Key ID
+#   APPLE_API_ISSUER          App Store Connect API Issuer ID
+#   T3CODE_APPLE_TEAM_ID      10-character Apple Developer Team ID
 name: T3 Context Release
 
 on:
   push:
     branches:
-      - context-mode
+      - main
     paths:
+      - "apps/desktop/**"
       - "apps/server/**"
+      - "apps/web/**"
+      - "assets/context/**"
+      - "native/resource-monitor/**"
       - "packages/**"
-      - "scripts/lib/cli-external-packages.ts"
-      - "scripts/lib/cli-assets.ts"
-      - "scripts/lib/public-config.ts"
-      - "scripts/lib/tagged-source-version.ts"
+      - "patches/**"
+      - "scripts/apply-web-brand-assets.ts"
+      - "scripts/build-desktop-artifact.ts"
+      - "scripts/macos-after-pack.ts"
+      - "scripts/merge-update-manifests.ts"
+      - "scripts/prepare-server-compile-cache.cjs"
+      - "scripts/sign-macos.ts"
+      - "scripts/update-release-package-versions.ts"
+      - "scripts/lib/**"
       - "package.json"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -32,19 +56,30 @@ on:
   workflow_dispatch:
     inputs:
       promote_stable:
-        description: "Copy channels/canary.json to channels/stable.json instead of building a new canary"
+        description: "Copy S3 channels/canary.json to channels/stable.json instead of building a new release"
         type: boolean
         required: false
         default: false
+      bump:
+        description: "Stable macOS desktop version bump (ignored when promote_stable is checked)"
+        type: choice
+        required: false
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
   promote-stable:
     name: Promote canary to stable
-    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && github.event_name == 'workflow_dispatch' && inputs.promote_stable
+    if: github.repository == 'GetCounsel-git/context' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.promote_stable
+    permissions:
+      id-token: write
+      contents: read
     concurrency:
       group: t3-context-release-promote
       cancel-in-progress: false
@@ -182,7 +217,10 @@ jobs:
 
   publish-canary:
     name: Build and publish t3-app canary
-    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
+    if: github.repository == 'GetCounsel-git/context' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
+    permissions:
+      id-token: write
+      contents: read
     concurrency:
       group: t3-context-release-canary
       cancel-in-progress: false
@@ -448,3 +486,353 @@ jobs:
 
           echo "Exceeded retries updating s3://${BUCKET}/channels/canary.json" >&2
           exit 1
+
+  desktop-macos-preflight:
+    name: Check macOS desktop signing configuration
+    if: github.repository == 'GetCounsel-git/context' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      configured: ${{ steps.secrets.outputs.configured }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      previous_stable_tag: ${{ steps.release.outputs.previous_stable_tag }}
+      is_prerelease: ${{ steps.release.outputs.is_prerelease }}
+      manifest_name: ${{ steps.release.outputs.manifest_name }}
+    steps:
+      - name: Check Apple signing and notarization secrets
+        id: secrets
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          T3CODE_APPLE_TEAM_ID: ${{ secrets.T3CODE_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER T3CODE_APPLE_TEAM_ID; do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+
+          if [ "${#missing[@]}" -gt 0 ]; then
+            missing_list="$(IFS=', '; echo "${missing[*]}")"
+            echo "::notice::Skipping signed macOS desktop build — missing repository secret(s): ${missing_list}. Add these secrets in repository settings to enable signed and notarized macOS desktop releases."
+            {
+              echo "### macOS desktop build skipped"
+              echo ""
+              echo "Missing repository secret(s): \`${missing_list}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "All required macOS signing and notarization secrets are configured."
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout desktop package manifest
+        if: steps.secrets.outputs.configured == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: apps/desktop/package.json
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve macOS desktop release version
+        id: release
+        if: steps.secrets.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          releases_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+          latest_stable="$(
+            printf '%s' "$releases_json" | jq -r '
+              [.[][] | select((.draft | not) and (.prerelease | not)) | .tag_name
+               | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+               | ltrimstr("v")
+               | split(".") | map(tonumber)]
+              | sort
+              | last
+              | if . == null then "" else map(tostring) | join(".") end
+            '
+          )"
+
+          previous_stable_tag=""
+          if [ -n "$latest_stable" ]; then
+            previous_stable_tag="v${latest_stable}"
+            IFS=. read -r major minor patch <<< "$latest_stable"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              case "${BUMP:-patch}" in
+                patch) version="${major}.${minor}.$((patch + 1))" ;;
+                minor) version="${major}.$((minor + 1)).0" ;;
+                major) version="$((major + 1)).0.0" ;;
+                *)
+                  echo "::error::Invalid bump '${BUMP}'. Expected patch, minor, or major." >&2
+                  exit 1
+                  ;;
+              esac
+              is_prerelease="false"
+              manifest_name="latest-mac.yml"
+            else
+              # Keep nightly builds strictly above the latest stable release so electron-updater
+              # orders nightly updates ahead of the last stable tag.
+              version="${major}.${minor}.$((patch + 1))-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+              is_prerelease="true"
+              manifest_name="nightly-mac.yml"
+            fi
+          else
+            # No stable Context GitHub Release exists yet. Start Context's own release line at
+            # 1.0.0 when apps/desktop/package.json still holds an upstream 0.x version.
+            pkg_version="$(jq -r '.version' apps/desktop/package.json)"
+            if [[ ! "$pkg_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unexpected apps/desktop/package.json version '${pkg_version}'; expected X.Y.Z." >&2
+              exit 1
+            fi
+            IFS=. read -r pkg_major _pkg_minor _pkg_patch <<< "$pkg_version"
+            if [ "$pkg_major" -eq 0 ]; then
+              initial_version="1.0.0"
+            else
+              initial_version="$pkg_version"
+            fi
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              version="$initial_version"
+              is_prerelease="false"
+              manifest_name="latest-mac.yml"
+            else
+              version="${initial_version}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+              is_prerelease="true"
+              manifest_name="nightly-mac.yml"
+            fi
+          fi
+
+          tag="v${version}"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Tag '${tag}' already exists on ${GITHUB_REPOSITORY}." >&2
+            exit 1
+          fi
+
+          echo "Resolved macOS desktop version: ${version} (tag=${tag}, prerelease=${is_prerelease}, previous_stable=${previous_stable_tag:-none})"
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "previous_stable_tag=$previous_stable_tag"
+            echo "is_prerelease=$is_prerelease"
+            echo "manifest_name=$manifest_name"
+          } >> "$GITHUB_OUTPUT"
+
+  desktop-macos:
+    name: Build and sign macOS desktop (${{ matrix.arch }})
+    needs: [desktop-macos-preflight]
+    if: needs.desktop-macos-preflight.outputs.configured == 'true'
+    concurrency:
+      group: t3-context-release-desktop-macos-${{ matrix.arch }}
+      cancel-in-progress: false
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            rust_target: aarch64-apple-darwin
+            save_pnpm_store: true
+          - arch: x64
+            rust_target: x86_64-apple-darwin
+            save_pnpm_store: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=. --filter=t3... --filter=@t3tools/web... --filter=@t3tools/desktop... --filter=@t3tools/scripts...
+          save-pnpm-store: ${{ matrix.save_pnpm_store }}
+
+      - name: Ensure Rosetta for macOS x64 bytecode generation
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/${{ matrix.rust_target }}/release/t3-resource-monitor
+          key: resource-monitor-${{ matrix.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
+
+      - name: Build, sign, and notarize macOS desktop artifact
+        shell: bash
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          T3CODE_APPLE_TEAM_ID: ${{ secrets.T3CODE_APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ secrets.T3CODE_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          key_dir="$(mktemp -d "$RUNNER_TEMP/context-notary.XXXXXXXX")"
+          trap 'rm -rf "$key_dir"' EXIT
+          key_path="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          (umask 077 && printf '%s' "$APPLE_API_KEY_CONTENT" > "$key_path")
+          unset APPLE_API_KEY_CONTENT
+          export APPLE_API_KEY="$key_path"
+
+          vp run dist:desktop:artifact \
+            --platform mac \
+            --target dmg \
+            --arch "${{ matrix.arch }}" \
+            --build-version "${{ needs.desktop-macos-preflight.outputs.version }}" \
+            --signed \
+            --verbose
+
+      - name: Collect macOS release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-publish
+          shopt -s nullglob
+
+          for pattern in "release/*.dmg" "release/*.zip" "release/*.blockmap" "release/*-mac.yml"; do
+            for file in $pattern; do
+              cp "$file" release-publish/
+            done
+          done
+
+          if [[ "${{ matrix.arch }}" != "arm64" ]]; then
+            for manifest in release-publish/*-mac.yml; do
+              mv "$manifest" "${manifest%.yml}-${{ matrix.arch }}.yml"
+            done
+          fi
+
+          dmgs=(release-publish/*.dmg)
+          zips=(release-publish/*.zip)
+          manifests=(release-publish/*.yml)
+          if [ "${#dmgs[@]}" -eq 0 ] || [ "${#zips[@]}" -eq 0 ] || [ "${#manifests[@]}" -eq 0 ]; then
+            echo "::error::Expected DMG, zip, and updater manifest in release-publish/:" >&2
+            ls -la release-publish >&2
+            exit 1
+          fi
+
+      - name: Upload macOS build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-${{ matrix.arch }}
+          path: release-publish/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  desktop-macos-publish:
+    name: Publish macOS desktop GitHub Release
+    needs: [desktop-macos-preflight, desktop-macos]
+    if: needs.desktop-macos-preflight.outputs.configured == 'true' && needs.desktop-macos.result == 'success'
+    concurrency:
+      group: t3-context-release-desktop-macos-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+ and script dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=. --filter=@t3tools/scripts...
+
+      - name: Download macOS build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-mac-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Merge macOS updater manifests
+        env:
+          MANIFEST_NAME: ${{ needs.desktop-macos-preflight.outputs.manifest_name }}
+        run: |
+          set -euo pipefail
+          primary="release-assets/${MANIFEST_NAME}"
+          secondary="${primary%.yml}-x64.yml"
+          node scripts/merge-update-manifests.ts --platform mac "$primary" "$secondary" "$primary"
+          rm -f "$secondary"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.desktop-macos-preflight.outputs.tag }}
+          PREVIOUS_STABLE_TAG: ${{ needs.desktop-macos-preflight.outputs.previous_stable_tag }}
+          IS_PRERELEASE: ${{ needs.desktop-macos-preflight.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          release_args=(
+            release create "$TAG"
+            release-assets/*
+            --target "$GITHUB_SHA"
+            --title "Context ${TAG}"
+            --generate-notes
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            release_args+=(--prerelease)
+          else
+            if [ -n "$PREVIOUS_STABLE_TAG" ]; then
+              release_args+=(--notes-start-tag "$PREVIOUS_STABLE_TAG")
+            fi
+            release_args+=(--latest)
+          fi
+
+          release_url="$(gh "${release_args[@]}")"
+          echo "Published ${release_url}"
+          {
+            echo "### Published macOS desktop release"
+            echo ""
+            echo "- **Release:** ${release_url}"
+            echo "- **Tag:** \`${TAG}\`"
+            echo ""
+            echo "**Assets:**"
+            for asset in release-assets/*; do
+              echo "- \`$(basename "$asset")\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
