@@ -507,12 +507,15 @@ export function ProviderAuthCredentialsForm({
   fields,
   disabled,
   submitLabel,
+  pill = false,
   onSubmit,
 }: {
   readonly fields: CredentialsInteraction["fields"];
   readonly disabled: boolean;
   // Defaults to Connect.
   readonly submitLabel?: string;
+  /** A pill in the chat's own style, for a sign-in inside the chat. */
+  readonly pill?: boolean;
   readonly onSubmit: (values: Record<string, string>) => Promise<boolean>;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -540,7 +543,13 @@ export function ProviderAuthCredentialsForm({
           />
         </label>
       ))}
-      <Button type="submit" size="sm" variant="outline" className="w-fit" disabled={disabled}>
+      <Button
+        type="submit"
+        size={pill ? "sm-pill" : "sm"}
+        variant={pill ? "inverse" : "outline"}
+        className="w-fit"
+        disabled={disabled}
+      >
         {submitLabel ?? <T>Connect</T>}
       </Button>
     </form>

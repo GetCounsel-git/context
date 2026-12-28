@@ -86,6 +86,8 @@ export interface ChatMessage {
   readonly mediaSizes?:
     | import("@t3tools/contracts/orchestrationV2").OrchestrationV2MessageMediaSizes
     | undefined;
+  /** Apps Context offers to connect, by name. */
+  readonly connectApps?: ReadonlyArray<string> | undefined;
   readonly runId: RunId | null;
   readonly streaming: boolean;
   readonly createdBy?: OrchestrationV2Actor;

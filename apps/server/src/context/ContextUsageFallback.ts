@@ -383,6 +383,21 @@ function providerSupportsSelection(provider: ServerProvider, selection: ModelSel
 }
 
 /**
+ * What to run instead of Context's own default model when the account doesn't have it, as on
+ * ChatGPT's free plan. Null keeps the selection, which a model the user picked always does.
+ */
+export function availablePreset(
+  selection: ModelSelection,
+  provider: ServerProvider | undefined,
+  role: ContextFallbackRole,
+): ModelSelection | null {
+  if (provider === undefined || provider.models.length === 0) return null;
+  if (ROLE_PRESETS[role][selection.instanceId]?.model !== selection.model) return null;
+  if (provider.models.some((model) => model.slug === selection.model)) return null;
+  return buildPresetSelection(selection.instanceId, provider, role);
+}
+
+/**
  * Multi-tier fallback resolver for Coordinator turns, schedules, and reactive usage-limit recovery.
  * Tier 0: Claude pool siblings (same model/options); Tier 1: default preset; Tier 2: other providers; Tier 3: Counsel.
  */
@@ -423,7 +438,7 @@ export function resolveContextFallbackSelection(input: {
   // never fall back or report exhausted (e.g. during initial boot before provider probes settle).
   if (!preferredBlock.blocked && !preferredUnavailable && !attempted.has(preferredKey)) {
     return {
-      selection: input.preferred,
+      selection: availablePreset(input.preferred, preferredProvider, input.role) ?? input.preferred,
       fellBack: false,
       resetAt: null,
     };
@@ -1401,6 +1416,69 @@ const makeCoordinatorWorker = Effect.gen(function* () {
       }
       return Effect.void;
     }),
+  );
+
+  // The main chat is created before its provider has said which models the account has.
+  // Only step down once authenticated and ready, and restore the preset if a temporary model gap resolves.
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  let steppedDownFrom: {
+    readonly original: ModelSelection;
+    readonly fallback: ModelSelection;
+  } | null = null;
+  const leaveMissingModel = Effect.fn("ContextUsageFallback.leaveMissingModel")(
+    function* (providers: ReadonlyArray<ServerProvider>) {
+      const shell = yield* threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
+      if (shell === null || shell.deletedAt !== null) return;
+      const provider = providers.find(
+        (candidate) => candidate.instanceId === shell.modelSelection.instanceId,
+      );
+      if (
+        provider === undefined ||
+        !provider.enabled ||
+        provider.auth.status !== "authenticated" ||
+        provider.status !== "ready"
+      ) {
+        return;
+      }
+      if (steppedDownFrom !== null) {
+        if (!modelSelectionsEqual(shell.modelSelection, steppedDownFrom.fallback)) {
+          steppedDownFrom = null;
+        } else if (
+          provider.models.some((model) => model.slug === steppedDownFrom!.original.model)
+        ) {
+          const restored = steppedDownFrom.original;
+          steppedDownFrom = null;
+          yield* threads.dispatch({
+            type: "thread.model-selection.set",
+            commandId: CommandId.make(
+              `context-restore-model:${shell.modelSelection.model}:${restored.model}:${yield* Clock.currentTimeMillis}`,
+            ),
+            threadId: CONTEXT_COORDINATOR_THREAD_ID,
+            modelSelection: restored,
+          });
+          return;
+        }
+      }
+      const available = availablePreset(shell.modelSelection, provider, "coordinator");
+      if (available === null) return;
+      steppedDownFrom = { original: shell.modelSelection, fallback: available };
+      yield* threads.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make(
+          `context-available-model:${shell.modelSelection.model}:${available.model}:${yield* Clock.currentTimeMillis}`,
+        ),
+        threadId: CONTEXT_COORDINATOR_THREAD_ID,
+        modelSelection: available,
+      });
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("context.usage_fallback.available_model_failed", { cause }),
+    ),
+  );
+  yield* Stream.fromEffect(providerRegistry.getProviders).pipe(
+    Stream.concat(providerRegistry.streamChanges),
+    Stream.runForEach(leaveMissingModel),
+    forkParked,
   );
 
   // Startup reconciliation: recover a Coordinator usage-limit failure stranded by a restart.

@@ -6,8 +6,10 @@ import * as NodePath from "node:path";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 import { MemoryStore, memoryDirForWorkspacesRoot } from "../memory/MemoryStore.ts";
+import { SCOUT_FOLDER_SLUG } from "../schedules/BuiltInSchedules.ts";
 import {
   DOCS_AND_SPREADSHEETS_SKILL,
+  GET_TO_KNOW_USER_SKILL,
   GITHUB_REPOS_SKILL,
   RECURRING_SCHEDULES_SKILL,
   renderCoordinatorTemplate,
@@ -253,14 +255,17 @@ export function bootstrapLocalContextWorkspace(
   NodeFS.mkdirSync(coordinatorDir, { recursive: true });
   NodeFS.mkdirSync(workerDir, { recursive: true });
 
+  const notesFolder = NodePath.join(workspacesRoot, "schedules", SCOUT_FOLDER_SLUG);
   const coordinatorTemplate = renderCoordinatorTemplate({
     workspacesRoot,
     tempDir,
+    notesFolder,
     includeGitHubSkill: options.includeGitHubSkill === true,
   });
   const workerTemplate = renderWorkerTemplate({
     workspacesRoot,
     tempDir,
+    notesFolder,
     mailAndCalendarHint: options.mailAndCalendarHint,
   });
 
@@ -290,6 +295,9 @@ export function bootstrapLocalContextWorkspace(
     }
     if (syncManagedSkill(skillsDir, "docs-and-spreadsheets", DOCS_AND_SPREADSHEETS_SKILL)) {
       syncedSkills.push("docs-and-spreadsheets");
+    }
+    if (syncManagedSkill(skillsDir, "get-to-know-user", GET_TO_KNOW_USER_SKILL)) {
+      syncedSkills.push("get-to-know-user");
     }
     if (options.includeGitHubSkill === true) {
       if (syncManagedSkill(skillsDir, "github-repos", GITHUB_REPOS_SKILL)) {

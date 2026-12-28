@@ -100,6 +100,8 @@
     "./cliArgs": "./src/cliArgs.ts",
     "./connectAuth": "./src/connectAuth.ts",
     "./symlink": "./src/symlink.ts",
+    "./contextConnectorPages": "./src/contextConnectorPages.ts",
+    "./contextCoordinatorModels": "./src/contextCoordinatorModels.ts",
     "./path": "./src/path.ts",
     "./keybindings": "./src/keybindings.ts",
     "./keyboardLayout": "./src/keyboardLayout.ts",

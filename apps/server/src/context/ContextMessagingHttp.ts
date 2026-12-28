@@ -10,22 +10,38 @@ import {
   resolveAttachmentPath,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { findContextApps } from "@t3tools/shared/contextConnectorPages";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import {
-  HttpIncomingMessage,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import { IS_LOCAL_CONTEXT_MODE, isContextCoordinatorThread } from "./ContextMode.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ContextConnectors } from "./ContextConnectors.ts";
+import {
+  CONTEXT_COORDINATOR_THREAD_ID,
+  IS_LOCAL_CONTEXT_MODE,
+  isContextCoordinatorThread,
+} from "./ContextMode.ts";
 import { ContextRuntimeService } from "./ContextRuntimeService.ts";
+
+/** Whose apps the main chat can offer to connect. */
+const mainChatService = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const main = yield* threads
+    .getThreadShell(CONTEXT_COORDINATOR_THREAD_ID)
+    .pipe(Effect.orElseSucceed(() => null));
+  return yield* (yield* ContextConnectors).service(
+    main === null ? {} : { instanceId: main.modelSelection.instanceId },
+  );
+});
 
 class ContextMessagingCallError extends Schema.TaggedError<ContextMessagingCallError>()(
   "ContextMessagingCallError",
@@ -44,7 +60,7 @@ const NO_STORE = { "cache-control": "no-store" };
 const SEND_MESSAGE_TOOL = {
   name: "send_message",
   description:
-    "Send a message to the user in Context Desktop chat. Pass replyToRef when answering a specific message ref so your reply threads under it. Pass absolute local file paths under the workspace or temp directory in attach_local_paths (up to 5 files, 25 MiB each) to attach files.",
+    "Send a message to the user in Context Desktop chat. Pass replyToRef when answering a specific message ref so your reply threads under it. Pass absolute local file paths under the workspace or temp directory in attach_local_paths (up to 5 files, 25 MiB each) to attach files. Name apps in connect_apps to put a Connect button for each under the message.",
   inputSchema: {
     type: "object",
     properties: {
@@ -59,6 +75,13 @@ const SEND_MESSAGE_TOOL = {
         items: { type: "string" },
         maxItems: 5,
         description: "Absolute local file paths under the workspace or temp directory to attach.",
+      },
+      connect_apps: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 3,
+        description:
+          'Apps to offer to connect (such as "Gmail", "Outlook", "Google Calendar", "Slack", or "Teams"), using the name a worker reported. The app adds the button, so never write a link or say where to click.',
       },
     },
     required: ["text"],
@@ -351,6 +374,23 @@ const makePostHandler = Effect.gen(function* () {
         const attachLocalPaths = Array.isArray(rawArgs.attach_local_paths)
           ? rawArgs.attach_local_paths.filter((item): item is string => typeof item === "string")
           : undefined;
+        const wantedApps = Array.isArray(rawArgs.connect_apps)
+          ? rawArgs.connect_apps.filter((item): item is string => typeof item === "string")
+          : [];
+        const service = wantedApps.length === 0 ? null : yield* mainChatService;
+        const connectable = (names: ReadonlyArray<string>) =>
+          service === null ? [] : findContextApps(names, service);
+        const droppedApps = wantedApps.filter((name) => connectable([name]).length === 0);
+        const connectApps = connectable(wantedApps).map(({ name }) => name);
+        const offered = {
+          ...(connectApps.length === 0 ? {} : { connectApps }),
+          ...(droppedApps.length === 0
+            ? {}
+            : {
+                droppedConnectApps: droppedApps,
+                note: `Sent message without Connect buttons for ${droppedApps.join(", ")} (unavailable on this account).`,
+              }),
+        };
         const result = yield* Effect.tryPromise({
           try: () =>
             runtime.desktopMessaging.sendMessage({
@@ -368,7 +408,8 @@ const makePostHandler = Effect.gen(function* () {
         }).pipe(
           Effect.flatMap((delivered) =>
             Effect.gen(function* () {
-              if (!delivered.attachments?.length) return toolTextResult(delivered);
+              if (!delivered.attachments?.length)
+                return toolTextResult({ ...delivered, ...offered });
               yield* fileSystem.makeDirectory(attachmentsDir, { recursive: true });
               const attachments = yield* Effect.forEach(
                 delivered.attachments,
@@ -392,7 +433,7 @@ const makePostHandler = Effect.gen(function* () {
                     return attachment;
                   }),
               );
-              return toolTextResult({ ...delivered, attachments });
+              return toolTextResult({ ...delivered, ...offered, attachments });
             }),
           ),
           Effect.catch((error) => Effect.succeed(toolTextResult({ error: error.message }, true))),

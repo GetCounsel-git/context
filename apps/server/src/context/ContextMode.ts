@@ -394,13 +394,14 @@ const CONTEXT_COORDINATOR_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "forward_user_message",
 ]);
 
-/** Schedule writes and built-in consolidation belong to workers/schedules, not the Coordinator. */
+/** Schedule writes, built-in consolidation and connector checks belong to workers/schedules, not the Coordinator. */
 const CONTEXT_WORKER_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "schedule_task",
   "delete_scheduled_task",
   "run_scheduled_task_now",
   "memory_read",
   "memory_consolidate",
+  "connectors_find",
 ]);
 
 /** Claude built-ins allowed on the Coordinator (read + shell only; no Write/Edit/Web/Agent). */
@@ -557,7 +558,7 @@ export const CONTEXT_WORKER_ARTIFACT_TOOLS: ReadonlySet<string> = new Set(
 /** Every T3 tool a non-Coordinator thread (worker, schedule, or direct T3 thread) may access. */
 const CONTEXT_WORKER_TOOLS: ReadonlySet<string> = new Set([
   ...[...CONTEXT_ALWAYS_LOAD_TOOLS].filter((tool) => !CONTEXT_COORDINATOR_ONLY_TOOLS.has(tool)),
-  ...(IS_LOCAL_CONTEXT_MODE ? ["memory_consolidate"] : []),
+  ...(IS_LOCAL_CONTEXT_MODE ? ["memory_consolidate", "connectors_find"] : []),
   ...CONTEXT_WORKER_ARTIFACT_TOOLS,
   ...CONTEXT_WORKER_CODING_TOOLS,
 ]);

@@ -33,6 +33,7 @@ import { MessageThreads } from "./messageThreads";
 import { replyToMessage } from "./replyToMessage";
 import { MessageThreadLink, unreadMenuAction, useMessageThreadStatus } from "./MessageThreadStatus";
 import { ReplyLeadLine } from "./ReplyLeadLine";
+import { MessageConnectOffers } from "./ContextConnectChat";
 import { extractChatArtifacts, MessageArtifactList } from "./MessageArtifacts";
 import { draftsNotShownElsewhere } from "./mainChatDrafts.logic";
 import { Button } from "../ui/button";
@@ -242,6 +243,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             artifacts={shownArtifacts}
             environmentId={ctx.activeThreadEnvironmentId}
             compact={threads !== null}
+          />
+        ) : null}
+        {row.message.connectApps?.length ? (
+          <MessageConnectOffers
+            names={row.message.connectApps}
+            environmentId={ctx.activeThreadEnvironmentId}
           />
         ) : null}
         {thread ? (

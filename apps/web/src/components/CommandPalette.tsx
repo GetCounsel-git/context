@@ -46,6 +46,8 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { isElectron } from "../env";
+import { CONTEXT_COORDINATOR_THREAD_ID } from "./chat/messageThreads";
 import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
@@ -1864,7 +1866,8 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread != null) {
+  // Context's main chat keeps its workers' own threads out of sight.
+  if (activeThread != null && !(isElectron && activeThread.id === CONTEXT_COORDINATOR_THREAD_ID)) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     const hasSubagents =
       activeThread.pendingBackgroundTasks.some((task) => task.kind === "subagent") ||

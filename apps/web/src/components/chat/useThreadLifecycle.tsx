@@ -138,6 +138,8 @@ interface ThreadLifecycleInput {
   readonly isWorking: boolean;
   /** Also true while the server prepares, starts, or queues a run this client did not send. */
   readonly runIsLive: boolean;
+  /** Context's main chat, where the agent's own background work stays out of sight. */
+  readonly mainChat: boolean;
   readonly pendingBackgroundTasks: Parameters<typeof backgroundWorkNowItems>[0]["tasks"];
   readonly turnItems: Parameters<typeof backgroundWorkNowItems>[0]["turnItems"];
   readonly activePendingApproval: PendingThreadRequests["activePendingApproval"];
@@ -191,6 +193,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     runtimeMode,
     isWorking,
     runIsLive,
+    mainChat,
     pendingBackgroundTasks,
     turnItems,
     activePendingApproval,
@@ -691,8 +694,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
           onForceStop: () => void forceStop.forceStopThread(activeThread.id, runStop.runId),
         })
       : null;
+  // The desktop app lists workers above the input. The main chat also leaves out the agent's own
+  // commands and tools: only work that needs the user shows there.
   const bannerTasks = isElectron
-    ? activeBackgroundTasks.filter((task) => task.kind !== "subagent" || task.needsUserAction)
+    ? activeBackgroundTasks.filter(
+        (task) => task.needsUserAction || (!mainChat && task.kind !== "subagent"),
+      )
     : activeBackgroundTasks;
   const backgroundWorkNow = activeThread
     ? backgroundWorkNowItems(

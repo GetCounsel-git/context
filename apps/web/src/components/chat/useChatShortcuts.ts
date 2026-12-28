@@ -226,6 +226,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       return;
     }
     if (!input.enabled || isCommandPaletteOpen(view)) return;
+    // Setup's screens are over the chat, so nothing may reach the chat behind them.
+    if (doc.querySelector("[data-context-setup]") !== null) return;
     const inSideChatPane = sideChatOwnerFor(event.target) !== null;
     if (!inSideChatPane && handleFindShortcut(event)) return;
     const terminalFocusOwner = getTerminalFocusOwner(doc);
