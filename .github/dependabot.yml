@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Keep Dependabot version-update PRs off while scoping security updates.
+    open-pull-requests-limit: 0
+    exclude-paths:
+      - ".repos/**"
+      - "apps/mobile/**"
+      - "apps/mobile-nitro/**"
+      - "apps/docs/**"
+      - "apps/marketing/**"
+      - "infra/**"
+      - "evals/**"
+      - "**/fixtures/**"
+      - "**/examples/**"
