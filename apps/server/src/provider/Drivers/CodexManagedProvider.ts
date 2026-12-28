@@ -29,8 +29,11 @@ import {
   CodexProviderCapabilities,
   enabledSkillNames,
 } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { ensureDefaultProviderModel } from "@t3tools/provider-core/server/snapshotProbe";
 import {
+  applyPreferredCodexDefaultModel,
   checkCodexProviderStatus,
+  filterAllowedCodexModels,
   makePendingCodexProvider,
   probeCodexSkillsForCwd,
 } from "../CodexProvider.ts";
@@ -235,9 +238,17 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
               operation: "models",
               detail: "The ChatGPT connection changed while checking Codex. Retry.",
             });
-          const models = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
+          const chatGpt = yield* chatGptModels(credentials.accessToken, draft.models).pipe(
             Effect.provideService(HttpClient.HttpClient, http),
           );
+          const models =
+            effective.config.allowedModels && effective.config.allowedModels.length > 0
+              ? ensureDefaultProviderModel(
+                  applyPreferredCodexDefaultModel(
+                    filterAllowedCodexModels(chatGpt, effective.config.allowedModels),
+                  ),
+                )
+              : chatGpt;
           return { ...draft, models };
         }),
       ),
@@ -404,6 +415,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     displayName,
     accentColor,
     enabled,
+    ...(config.allowedModels && config.allowedModels.length > 0
+      ? { allowedModels: config.allowedModels }
+      : {}),
     snapshot,
     orchestrationAdapter,
     textGeneration,

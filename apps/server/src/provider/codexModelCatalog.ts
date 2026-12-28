@@ -18,11 +18,14 @@ const decodeCodexModelAdapter = Schema.decodeUnknownOption(CodexModelAdapter);
 function codexUpdateRequiredModels(
   catalog: ModelCatalog.ProviderCatalog | undefined,
   draft: ServerProviderDraft,
+  allowedModels?: ReadonlyArray<string>,
 ): ReadonlyArray<ServerProviderUpdateRequiredModel> {
   const version = draft.version?.replace(/^v/, "");
   if (!catalog || !version || parseSemver(version) === null) return [];
+  const allowed = allowedModels && allowedModels.length > 0 ? new Set(allowedModels) : undefined;
   const discovered = new Set(draft.models.map((model) => codexModelFamily(model.slug)));
   return catalog.models.flatMap((entry) => {
+    if (allowed && !allowed.has(entry.slug)) return [];
     if (entry.status !== "current" || discovered.has(codexModelFamily(entry.slug))) return [];
     const minVersion = Option.getOrUndefined(decodeCodexModelAdapter(entry.adapter ?? {}))?.codex
       ?.minVersion;
@@ -42,8 +45,9 @@ function codexUpdateRequiredModels(
 export function applyCodexModelCatalog(
   draft: ServerProviderDraft,
   catalog: ModelCatalog.ProviderCatalog | undefined,
+  allowedModels?: ReadonlyArray<string>,
 ): ServerProviderDraft {
-  const updateRequiredModels = codexUpdateRequiredModels(catalog, draft);
+  const updateRequiredModels = codexUpdateRequiredModels(catalog, draft, allowedModels);
   return {
     ...ModelCatalog.applyModelCatalog(draft, catalog, CODEX_MATCHING),
     ...(updateRequiredModels.length > 0 ? { updateRequiredModels } : {}),

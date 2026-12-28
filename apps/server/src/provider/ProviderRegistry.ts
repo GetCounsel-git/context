@@ -35,6 +35,11 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import {
+  applyAllowedProviderModelsToSnapshot,
+  ensureDefaultProviderModel,
+  filterAllowedProviderModels,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
 import * as ModelManifest from "./ModelManifest.ts";
 import { applyProviderCompatibility } from "./providerCompatibility.ts";
@@ -337,7 +342,13 @@ const mergeProviderModels = (
   provider: ServerProvider,
   previousModels: ReadonlyArray<ServerProvider["models"][number]>,
   nextModels: ReadonlyArray<ServerProvider["models"][number]>,
+  allowedModels?: ReadonlyArray<string>,
 ): ReadonlyArray<ServerProvider["models"][number]> => {
+  const hasAllowlist = allowedModels !== undefined && allowedModels.length > 0;
+  const finalizeModels = (models: ReadonlyArray<ServerProvider["models"][number]>) =>
+    hasAllowlist
+      ? ensureDefaultProviderModel(filterAllowedProviderModels(models, allowedModels))
+      : models;
   const shouldRetainMissingModels = shouldRetainMissingProviderModels(provider);
   const updateRequiredSlugs = new Set(provider.updateRequiredModels?.map((model) => model.slug));
   const unavailableSubProviders = new Set(
@@ -345,7 +356,10 @@ const mergeProviderModels = (
       subProvider.unavailableReason === undefined ? [] : [subProvider.name],
     ),
   );
-  const retainablePreviousModels = previousModels.filter(
+  const retainablePreviousModels = filterAllowedProviderModels(
+    previousModels,
+    allowedModels,
+  ).filter(
     (model) =>
       !model.isCustom &&
       !updateRequiredSlugs.has(model.slug) &&
@@ -353,7 +367,7 @@ const mergeProviderModels = (
   );
 
   if (shouldRetainMissingModels && nextModels.length === 0 && retainablePreviousModels.length > 0) {
-    return retainablePreviousModels;
+    return finalizeModels(retainablePreviousModels);
   }
 
   const previousBySlug = new Map(previousModels.map((model) => [model.slug, model] as const));
@@ -387,9 +401,11 @@ const mergeProviderModels = (
     };
   });
   const nextSlugs = new Set(nextModels.map((model) => model.slug));
-  return shouldRetainMissingModels
-    ? [...mergedModels, ...retainablePreviousModels.filter((model) => !nextSlugs.has(model.slug))]
-    : mergedModels;
+  return finalizeModels(
+    shouldRetainMissingModels
+      ? [...mergedModels, ...retainablePreviousModels.filter((model) => !nextSlugs.has(model.slug))]
+      : mergedModels,
+  );
 };
 
 /** Antigravity health checks only initialize; preserve previously verified Google auth across restarts. */
@@ -438,6 +454,7 @@ const retainsReadyCatalog = (
 export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
+  allowedModels?: ReadonlyArray<string>,
 ): ServerProvider => {
   if (
     !previousProvider ||
@@ -447,7 +464,12 @@ export const mergeProviderSnapshot = (
   }
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
   const { message: _uncheckedMessage, ...nextWithoutMessage } = nextProvider;
-  const models = mergeProviderModels(nextProvider, previousProvider.models, nextProvider.models);
+  const models = mergeProviderModels(
+    nextProvider,
+    previousProvider.models,
+    nextProvider.models,
+    allowedModels,
+  );
   // Folder catalogs were compared with the old machine catalog, so every folder rescans.
   const previousWorkspaceSnapshots = Equal.equals(models, previousProvider.models)
     ? previousProvider.workspaceSnapshots
@@ -638,7 +660,12 @@ export const layer = Layer.effect(
                   cachedDriver: cachedProvider.driver ?? null,
                 }).pipe(Effect.as(placeholder));
               }
-              return Effect.succeed(hydrateCachedProvider(correlation));
+              return Effect.succeed(
+                hydrateCachedProvider({
+                  ...correlation,
+                  allowedModels: bootInstances[index]?.allowedModels,
+                }),
+              );
             }),
           );
         }),
@@ -727,6 +754,10 @@ export const layer = Layer.effect(
       },
     ) {
       const manifest = yield* manifestService.current;
+      const liveInstances = yield* instanceRegistry.listInstances;
+      const allowedModelsByInstance = new Map(
+        liveInstances.map((instance) => [instance.instanceId, instance.allowedModels] as const),
+      );
       const nextProvidersWithUpdateState = yield* Effect.forEach(
         nextProviders,
         applyProviderUpdateState,
@@ -744,13 +775,13 @@ export const layer = Layer.effect(
 
           for (const provider of nextProvidersWithUpdateState) {
             const key = snapshotInstanceKey(provider);
+            const allowedModels = allowedModelsByInstance.get(key);
             updatedKeys.add(key);
-            mergedProviders.set(
-              key,
+            const next =
               options?.replace === true
                 ? provider
-                : mergeProviderSnapshot(mergedProviders.get(key), provider),
-            );
+                : mergeProviderSnapshot(mergedProviders.get(key), provider, allowedModels);
+            mergedProviders.set(key, applyAllowedProviderModelsToSnapshot(next, allowedModels));
           }
 
           const providers = orderProviderSnapshots(
@@ -1746,8 +1777,28 @@ export const layer = Layer.effect(
       if (instance) yield* refreshOneUsage(instance, fresh);
     });
 
+    const applyLiveAllowedModels = (providers: ReadonlyArray<ServerProvider>) =>
+      instanceRegistry.listInstances.pipe(
+        Effect.map((instances) => {
+          const allowedByInstance = new Map(
+            instances.flatMap((instance) =>
+              instance.allowedModels && instance.allowedModels.length > 0
+                ? ([[instance.instanceId, instance.allowedModels]] as const)
+                : [],
+            ),
+          );
+          if (allowedByInstance.size === 0) return providers;
+          return providers.map((provider) =>
+            applyAllowedProviderModelsToSnapshot(
+              provider,
+              allowedByInstance.get(provider.instanceId),
+            ),
+          );
+        }),
+      );
+
     return {
-      getProviders: Ref.get(providersRef),
+      getProviders: Ref.get(providersRef).pipe(Effect.flatMap(applyLiveAllowedModels)),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),
       refreshInstance: (instanceId: ProviderInstanceId) =>

@@ -49,6 +49,15 @@ import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients"
 export const MAX_CUSTOM_MODEL_LENGTH = 256;
 const DEFAULT_TEXT_GENERATION_INSTANCE_ID = ProviderInstanceId.make("codex");
 
+export function readAllowedModelsFromConfig(config: unknown): ReadonlyArray<string> {
+  if (config === null || typeof config !== "object") return [];
+  const value = (config as Record<string, unknown>).allowedModels;
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((slug): slug is string => typeof slug === "string" && slug.trim().length > 0)
+    .map((slug) => slug.trim());
+}
+
 // Legacy per-driver buckets would leak custom-instance models into stock instances.
 export function readInstanceCustomModels(
   settings: UnifiedSettings,
@@ -61,7 +70,13 @@ export function readInstanceCustomModels(
   if (config !== null && typeof config === "object") {
     const value = (config as Record<string, unknown>).customModels;
     if (Array.isArray(value)) {
-      return readCustomModelEntries(value);
+      const entries = readCustomModelEntries(value);
+      const allowedModels = readAllowedModelsFromConfig(config);
+      if (allowedModels.length > 0) {
+        const allowed = new Set(allowedModels);
+        return entries.filter((entry) => allowed.has(entry.slug));
+      }
+      return entries;
     }
   }
   return [];

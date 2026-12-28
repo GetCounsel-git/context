@@ -340,7 +340,8 @@ export const CodexDriver: ProviderDriver<
             Effect.provideService(Scope.Scope, providerScope),
           ),
           currentCatalog,
-          (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
+          (draft, catalog) =>
+            stampIdentity(applyCodexModelCatalog(draft, catalog, effectiveConfig.allowedModels)),
           { concurrent: true },
         ),
       ),
@@ -367,7 +368,8 @@ export const CodexDriver: ProviderDriver<
         Effect.zipWith(
           makePendingCodexProvider(settings.provider),
           currentCatalog,
-          (draft, catalog) => stampIdentity(applyCodexModelCatalog(draft, catalog)),
+          (draft, catalog) =>
+            stampIdentity(applyCodexModelCatalog(draft, catalog, settings.provider.allowedModels)),
         ),
       checkProvider: Effect.gen(function* () {
         const checked = login;
@@ -572,6 +574,9 @@ export const CodexDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      ...(effectiveConfig.allowedModels && effectiveConfig.allowedModels.length > 0
+        ? { allowedModels: effectiveConfig.allowedModels }
+        : {}),
       snapshot,
       snapshotForCwd,
       consumeResetCredit,

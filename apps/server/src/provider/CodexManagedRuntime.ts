@@ -136,6 +136,9 @@ export const makeCodexManagedRuntime = Effect.fn("makeCodexManagedRuntime")(func
         binaryPath: executable.executablePath,
         homePath,
         launchArgs: managedCodexLaunchArgs(invocation.command, authArgs),
+        ...(options.config.allowedModels !== undefined
+          ? { allowedModels: options.config.allowedModels }
+          : {}),
       }),
       environment,
       revision: profileKey,

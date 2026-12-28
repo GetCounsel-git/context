@@ -94,7 +94,11 @@ function catalogOnly(a: ProviderInstanceConfig, b: ProviderInstanceConfig): bool
     // The first custom model turns an implicit default instance into an explicit config.
     if (config == null) return {};
     if (typeof config !== "object" || Array.isArray(config)) return config;
-    const { customModels: _models, ...rest } = config as Record<string, unknown>;
+    const {
+      customModels: _models,
+      allowedModels: _allowedModels,
+      ...rest
+    } = config as Record<string, unknown>;
     return rest;
   };
   return (

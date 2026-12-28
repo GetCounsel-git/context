@@ -10025,12 +10025,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
          * turn configuration (approvals, sandbox, model, plan mode), since a
          * turn Codex starts on its own reuses the last turn's settings.
          */
+        const requireAllowedModel = (model: string | undefined) => {
+          const allowedModels = adapterOptions.settings.allowedModels;
+          if (
+            model === undefined ||
+            !allowedModels ||
+            allowedModels.length === 0 ||
+            allowedModels.includes(model)
+          ) {
+            return Effect.void;
+          }
+          return toProtocolError(
+            `Model ${model} is not allowed on provider ${adapterOptions.instanceId}. Allowed models: ${allowedModels.join(", ")}.`,
+          );
+        };
+
         const runGoalCommand = Effect.fn("CodexAdapter.runGoalCommand")(
           function* (
             turnInput: ProviderAdapter.ProviderAdapterTurnInput,
             command: OrchestrationV2GoalCommand,
           ) {
             yield* rejectIfRetired;
+            if (command.type === "set" || command.type === "resume") {
+              yield* requireAllowedModel(turnInput.modelSelection.model);
+            }
             if (command.type === "set") yield* validateCodexGoalObjective(command.objective);
             const threadId = yield* getNativeThreadId(turnInput.providerThread);
             rootProviderThreads.set(threadId, turnInput.providerThread);
@@ -10340,6 +10358,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }),
           ensureThread: (threadInput) =>
             rejectIfRetired.pipe(
+              Effect.andThen(requireAllowedModel(threadInput.modelSelection.model)),
               Effect.andThen(ensureInitialized),
               Effect.andThen(
                 Effect.all([
@@ -10408,6 +10427,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           resumeThread: Effect.fn("CodexAdapter.resumeThread")(
             function* (threadInput) {
               yield* rejectIfRetired;
+              yield* requireAllowedModel(threadInput.modelSelection?.model);
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
@@ -10515,6 +10535,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
           compactThread: Effect.fn("CodexAdapter.compactThread")(
             function* (turnInput) {
+              yield* requireAllowedModel(turnInput.modelSelection.model);
               const threadId = yield* getNativeThreadId(turnInput.providerThread);
               yield* Ref.update(pendingRootTurns, (current) =>
                 new Map(current).set(threadId, { turnInput }),
@@ -10598,6 +10619,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const nativeThreadId = turnInput.providerThread.nativeThreadRef?.nativeId;
             return Effect.gen(function* () {
               yield* rejectIfRetired;
+              yield* requireAllowedModel(turnInput.modelSelection.model);
               const continuesRestartGoal =
                 nativeThreadId != null && (yield* continuesRestartLoad(turnInput, nativeThreadId));
               const projectedGoal = turnInput.providerThread.goal;
@@ -11840,6 +11862,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ),
           forkThread: Effect.fn("CodexAdapter.forkThread")(
             function* (threadInput) {
+              yield* requireAllowedModel(threadInput.modelSelection?.model);
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);

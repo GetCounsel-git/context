@@ -91,6 +91,7 @@ import type {
 } from "@t3tools/provider-core/client";
 import { ProviderSettingsForm } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
+import { readAllowedModelsFromConfig } from "../../modelSelection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -765,6 +766,7 @@ export function ProviderInstanceCard({
     instance.config !== null && typeof instance.config === "object"
       ? (instance.config as Record<string, unknown>).customModels
       : undefined;
+  const allowedModels = readAllowedModelsFromConfig(instance.config);
   const [customModels, updateCustomModels] = useCustomModelSaves(
     instance.driver === "antigravity"
       ? NO_CUSTOM_MODELS
@@ -781,7 +783,10 @@ export function ProviderInstanceCard({
   );
   const modelsForDisplay = deriveProviderModelsForDisplay({
     liveModels: liveProvider?.models,
-    customModels,
+    customModels:
+      allowedModels.length > 0
+        ? customModels.filter((entry) => allowedModels.includes(entry.slug))
+        : customModels,
   });
   const updateDisplayName = (value: string) => onUpdate(withProviderDisplayName(instance, value));
 
