@@ -43,6 +43,7 @@ on:
       - "scripts/build-desktop-artifact.ts"
       - "scripts/macos-after-pack.ts"
       - "scripts/merge-update-manifests.ts"
+      - "scripts/notarize-macos-dmg.ts"
       - "scripts/prepare-server-compile-cache.cjs"
       - "scripts/sign-macos.ts"
       - "scripts/update-release-package-versions.ts"
