@@ -1,12 +1,17 @@
-# T3 Code docs
+# Context docs
 
-## Using T3 Code
+- [Install Context](./user/install.md)
+- [FAQ](./user/faq.md)
+- [All user guides](./user/README.md)
+- [Contributing](../CONTRIBUTING.md) and the [development guide](./operations/00_development.md)
 
-New to T3 Code? Start with the **[User Guide & Index](./user/README.md)** for how T3 Code works, prerequisites, expectations, and the complete directory of feature guides.
+Context is built on [T3 Code](https://github.com/pingdotgg/t3code). Apart from the install guide and FAQ, the guides below come from that project and still use its name. They describe the shared foundation, so some of what they cover does not apply to Context: the T3 Connect service, the iOS and Android apps, `app.t3.codes`, the separately installed `t3` command and the T3 Code package-manager installs.
+
+## User guides
 
 ### Essentials
 
-- [Install T3 Code](./user/install.md) · [Welcome page](./user/welcome-page.md) · [FAQ](./user/faq.md)
+- [Install Context](./user/install.md) · [Welcome page](./user/welcome-page.md) · [FAQ](./user/faq.md)
 - [Working with threads](./user/thread-sidebar.md) · [Messages and context](./user/composer.md) · [Permission modes](./user/permission-modes.md)
 - [Diffs and workspace files](./user/diffs.md) · [Source control](./user/source-control.md) · [Subagents and delegation](./user/subagents.md)
 - [Settings and project overrides](./user/project-settings.md) · [Project config (`t3.json`)](./user/t3-json.md) · [Multi-repo projects](./user/multi-repo-projects.md)
@@ -31,10 +36,10 @@ New to T3 Code? Start with the **[User Guide & Index](./user/README.md)** for ho
 
 ---
 
-## Working on T3 Code
+## Working on the code
 
 Start with the [development runbook](./operations/00_development.md),
-[contribution policy](../CONTRIBUTING.md), and [trademark policy](../TRADEMARK.md).
+[contributing guide](../CONTRIBUTING.md), and [trademark notes](../TRADEMARK.md).
 
 Internal docs preserve architectural decisions, trust boundaries, conventions, and cross-cutting
 traps that the source alone does not explain. Most code changes do not need an internal

@@ -1,84 +1,67 @@
 # FAQ
 
-## Is T3 Code a harness?
+## What is Context?
 
-No. A harness turns an LLM into an agent (tools, execution loop, and results)—like Claude Code's Agent SDK or Codex App Server. T3 Code drives those harnesses through one fast interface; it does not work without at least one installed agent.
+A personal assistant for your desktop, built on T3 Code. You handle all your work from a single chat. It does the work itself or hands longer jobs to helpers that run in the background, connects to the tools you use, and remembers your preferences over time.
 
-Bring your own: Claude Code, Codex, Grok Build, OpenCode, Google Antigravity, Kiro, Pi, Muse Code, fx, or any [ACP agent](./providers-acp.md). See [Provider setup](./install.md#providers). (Longer read: [What is a harness?](https://t3.gg/blog/post/what-is-a-harness))
+## Which AI accounts can I use?
 
-## Why use T3 Code instead of Claude Code or the Codex app?
+Claude and ChatGPT (through Codex) are the most common choices. Google Antigravity, Grok Build, OpenCode, Kiro, Pi, Muse Code, fx and other [ACP agents](./providers-acp.md) also work. Features that depend on a connected app, such as email and calendar, need an account that offers that connection. See [Provider setup](./install.md#providers).
 
-- **Bring your own subscription**: Use Claude, Codex, and every other agent you already have installed in one place.
-- **Remote-first**: Run `t3 up` on any box and drive it from anywhere.
-- **Native mobile app**: Approve steps, review PRs, and steer threads from iOS and Android.
-- **Open source (MIT)**: Fork the source code under your own branding if you ever want something different.
+## How much does Context cost?
 
-## Can I use T3 Code with my Claude Code subscription?
-
-Yes.
-
-## How much does T3 Code cost?
-
-Nothing. You pay your own model/agent providers. T3 Connect is free for up to 3 connected host machines per account (phones and browsers don't count). You can also self-host or use LAN/Tailscale.
-
-## Can I fork or redistribute T3 Code?
-
-Yes, for the source code. The [MIT License](https://github.com/pingdotgg/t3code/blob/main/LICENSE) covers source code only—not T3 Code's trademarks, name, wordmark, logos, or icons. Any public fork or build must use its own branding and clearly state that it is unofficial and not affiliated with T3 Tools, Inc. See [TRADEMARK.md](https://github.com/pingdotgg/t3code/blob/main/TRADEMARK.md).
-
-## Can I connect more than 3 machines with T3 Connect?
-
-Yes. Link a paid T3 Chat account from your account menu → **T3 Chat → Link T3 Chat**: T3 Chat Pro raises the limit to 10 machines, and Premier raises it to 100. See [More machines with T3 Chat](./remote-access.md#more-machines-with-t3-chat).
-
-## Why is my Claude 5-hour limit draining so fast?
-
-Since v0.1.7, Claude in T3 Code drains your 5-hour limit at the same rate as Claude Code directly (an earlier Anthropic Agent SDK discrepancy has been resolved). If you still see it, [update T3 Code](./updating.md) on the machine running your agents.
-
-## How do I use T3 Code remotely?
-
-Your agents run wherever the T3 Code server runs (desktop, server, or VPS). Run `t3 up` on that machine and connect via T3 Connect, LAN, Tailscale, or [app.t3.codes](https://app.t3.codes). See [Remote access](./remote-access.md).
-
-## How do I use T3 Code on my phone?
-
-Install the [iOS](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Android](https://play.google.com/store/apps/details?id=com.t3tools.t3code) app and connect it to your computer with T3 Connect or a pairing link. The phone is a remote control—your host computer runs the agents and must stay on. See [Mobile app](./install.md#mobile-app) and [Remote access](./remote-access.md).
-
-## Why does T3 Connect keep disconnecting?
-
-Open **Settings → Environments**, select the machine, and choose **Details**—the first failed check identifies the cause. See [T3 Connect troubleshooting](./t3-connect-troubleshooting.md). Tailscale also works great as a direct fallback.
-
-## Will I get banned for using my subscription?
-
-No. T3 Code stays within the TOS of Claude Code, Codex, Google Antigravity, Grok Build, and official ACP bindings.
-
-## Can I add a bunch of accounts for one provider?
-
-T3 Code intentionally does not include an automatic multi-account switcher to avoid risking provider TOS bans. Adding a separate work/personal account is supported ([Codex](./providers-codex.md#use-multiple-accounts), [Claude](./providers-claude.md#multiple-accounts-and-presets)). For larger pools managed externally (e.g. via [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)), T3 Code can display pooled limits under Usage ([Connect a hub](./usage.md#connect-a-cliproxyapi-hub)).
+The app is free. You pay your own AI provider, for example through your Claude or ChatGPT subscription.
 
 ## Can I use an API key or OpenRouter instead of a subscription?
 
-Yes. Add another provider instance in **Settings → Providers** with its own environment variables and endpoint (your subscription setup stays untouched). See [OpenRouter for Claude](./providers-claude.md#openrouter-and-local-routers) and [Providers](./install.md#providers).
+Yes. Add another provider in **Settings → Providers** with its own environment variables and endpoint. Your subscription setup stays as it is. See [OpenRouter for Claude](./providers-claude.md#openrouter-and-local-routers).
 
-## Does T3 Code support local models?
+## Can I add a bunch of accounts for one provider?
 
-No. T3 Code focuses on frontier coding agents.
+You can add a separate work or personal account ([Codex](./providers-codex.md#use-multiple-accounts), [Claude](./providers-claude.md#multiple-accounts-and-presets)). Context does not switch between a pool of accounts automatically, because providers may not allow it. Check your provider's terms before you add several.
 
-## Does my code go to T3 servers?
+## Where does my data go?
 
-No. Code and prompts go directly from your machine to your chosen provider. With T3 Connect, traffic travels over a Cloudflare tunnel (`cloudflared` on your machine); T3's relay coordinates the link without proxying your HTTP/WebSocket sessions.
+Your conversation and files are stored on your computer, in `~/.context`. What you ask, along with anything needed to answer it, goes to the AI provider you chose and to the apps you connected.
 
-By default, T3 Code sends usage events with hashed IDs, provider and model names, token counts and timings. A custom model name is replaced by a label. Connection diagnostics are also on. Choose **Off**, **Minimal** or **Full** in **Settings → General → Privacy & telemetry** in the web or desktop app, or set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` on the host. The mobile app's own crash reports and connection traces have separate switches in **Settings → About T3 Code → Diagnostics**. See [Product usage data](./telemetry.md).
+Context sends no usage data, install IDs or automatic crash reports. See [Product usage data](./telemetry.md).
 
-## Worktrees are eating my disk. How do I clean them up?
+## Will Context send emails or messages without asking?
 
-Enable automatic cleanup in **Settings → Worktrees → Cleanup**, or run **Delete now** in **Settings → Maintenance → Cleanup**. See [Storage cleanup](./project-settings.md#storage-cleanup).
+It is told to prepare a draft and wait for you to send it. For the Gmail and Outlook connections in Claude and Codex, and for Slack and Teams in Claude, the direct send tools are also turned off. If you connect other tools that can send messages, check their permissions first.
 
-## Is there voice input?
+Calendar changes that reach people outside your organization also wait for you. Other calendar changes are made right away.
 
-Yes—on-device speech on iOS, Android, and macOS 26+ desktop, or via a paired environment on web/desktop/mobile. See [Voice input](./voice-input.md).
+## Which computers does it run on?
 
-## Does it work on Windows, Mac, and Linux?
+Ready-made downloads are for macOS, on Apple silicon and Intel. The code also has build targets for Windows and Linux, but we do not publish those builds.
 
-Yes, all three (desktop app and CLI). Note: there is no standalone `t3` binary for Intel Macs (use the desktop app there), and Windows users can also run agents inside WSL. See [Install](./install.md).
+## Is there a phone app?
+
+No.
 
 ## Why is my provider not showing up?
 
-Usually the provider CLI is not installed, not signed in, or not on the `PATH` of the **server machine** (especially with version managers). Authenticate on the server machine first (e.g. `codex login` or `claude auth login`) and set **Binary path** in **Settings → Providers** if needed.
+Usually its command-line tool is not installed, not signed in, or not on your `PATH`. Sign in first (for example `claude auth login` or `codex login`), then set **Binary path** in **Settings → Providers** if needed.
+
+## How does Context relate to T3 Code?
+
+Context is built on [T3 Code](https://github.com/pingdotgg/t3code), an open-source app for working with coding agents. It is a separate project and is not affiliated with or endorsed by T3 Tools, Inc. Please report problems with Context [here](https://github.com/GetCounsel-git/context/issues), not to T3 Code.
+
+## What is the license?
+
+Context is licensed under the [GNU Affero General Public License v3.0](https://github.com/GetCounsel-git/context/blob/main/LICENSE) (AGPL-3.0-only), copyright GetCounsel, Inc.
+
+Parts that come from T3 Code are also available under the [MIT License](https://github.com/GetCounsel-git/context/blob/main/LICENSE-MIT), copyright T3 Tools Inc. The [NOTICE](https://github.com/GetCounsel-git/context/blob/main/NOTICE) file explains both.
+
+## Can I change, share or host my own version?
+
+Yes, under the terms of the AGPL. In short:
+
+- Keep the copyright and license notices, including the MIT notice for the parts from T3 Code.
+- If you share your version, share its complete source code under the AGPL too.
+- If people use your changed version over a network, offer them its source code.
+
+This is a summary, not legal advice. The license text is what counts.
+
+The licenses cover the code, not names or logos. Use your own name and icon for your version. See [Trademarks](https://github.com/GetCounsel-git/context/blob/main/TRADEMARK.md).

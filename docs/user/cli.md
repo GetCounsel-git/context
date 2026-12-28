@@ -2,7 +2,7 @@
 
 The `t3` command runs and manages T3 Code servers, background services, remote access, threads, workflows, and diagnostics. Run `t3 --help` or `t3 <command> --help` for full flags.
 
-See [Install T3 Code](./install.md#command-line) for installation (`curl -fsSL https://t3.codes/install.sh | sh`, `irm https://t3.codes/install.ps1 | iex`, or `npx t3@latest`).
+Context does not publish a separate `t3` command. The installers and the `t3` npm package from T3 Code install T3 Code, not Context. In a [source build](./install.md#build-from-source), run the same commands with `node apps/server/dist/bin.mjs`.
 
 ## Running and connecting
 

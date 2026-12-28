@@ -1,4 +1,10 @@
-# T3 Code
+# Context
+
+This repository is Context, a personal AI assistant desktop app built on [T3 Code](https://github.com/pingdotgg/t3code). Context code is AGPL-3.0-only; parts from T3 Code keep their MIT notice ([NOTICE](NOTICE)). Context rules live in [apps/server/src/context/AGENTS.md](apps/server/src/context/AGENTS.md).
+
+The rest of this file is T3 Code's own guidance for the shared code, kept as written. Its user numbers, team, license and published apps describe T3 Code, not Context.
+
+## T3 Code
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 
@@ -10,7 +16,7 @@ We have over 500,000 users who love T3 Code. It's important we maintain the thin
 
 ### 1. Open at the core
 
-T3 Code is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks (our MIT license covers source code only, not T3 Code's trademarks or branding; see [TRADEMARK.md](TRADEMARK.md)). We work in the open, and should strive to stay that way.
+T3 Code is truly open. We share our roadmap, we share how we think about things, and of course we share all our code. A large number of our users run forks (T3 Code's MIT license covers source code only, not its trademarks or branding; see [TRADEMARK.md](TRADEMARK.md)). We work in the open, and should strive to stay that way.
 
 ### 2. Performance without compromise
 
@@ -90,7 +96,6 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 ## Pull requests
 
 - Never make a PR unless the developer explicitly asks you to do so.
-- `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
 - UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
