@@ -7,9 +7,10 @@
 #    promotes `channels/canary.json` -> `channels/stable.json`.
 # 2. Signed & notarized macOS desktop app (`desktop-macos*`): builds arm64 and
 #    x64 DMG + zip + merged electron-updater manifest (`nightly-mac.yml` on
-#    merges to `main`, or `latest-mac.yml` when `desktop_version` is provided)
-#    and publishes a GitHub Release on `GetCounsel-git/context`. Skips
-#    gracefully with a notice when Apple signing secrets are absent.
+#    merges to `main`, or `latest-mac.yml` on manual `workflow_dispatch` with
+#    `bump: patch|minor|major` and `promote_stable: false`) and publishes a
+#    GitHub Release on `GetCounsel-git/context`. Skips gracefully with a notice
+#    when Apple signing secrets are absent.
 #
 # Required repository variables (S3 server runtime):
 #   CONTEXT_RELEASE_ROLE_ARN  IAM role ARN assumed via GitHub OIDC
@@ -55,15 +56,19 @@ on:
   workflow_dispatch:
     inputs:
       promote_stable:
-        description: "Copy channels/canary.json to channels/stable.json instead of building a new release"
+        description: "Copy S3 channels/canary.json to channels/stable.json instead of building a new release"
         type: boolean
         required: false
         default: false
-      desktop_version:
-        description: "Optional X.Y.Z stable version for the macOS desktop GitHub Release (empty builds a nightly prerelease)"
-        type: string
+      bump:
+        description: "Stable macOS desktop version bump (ignored when promote_stable is checked)"
+        type: choice
         required: false
-        default: ""
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: read
@@ -493,6 +498,7 @@ jobs:
       configured: ${{ steps.secrets.outputs.configured }}
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      previous_stable_tag: ${{ steps.release.outputs.previous_stable_tag }}
       is_prerelease: ${{ steps.release.outputs.is_prerelease }}
       manifest_name: ${{ steps.release.outputs.manifest_name }}
     steps:
@@ -540,32 +546,84 @@ jobs:
         id: release
         if: steps.secrets.outputs.configured == 'true'
         env:
-          INPUT_VERSION: ${{ inputs.desktop_version }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          BUMP: ${{ inputs.bump }}
         run: |
           set -euo pipefail
-          raw="${INPUT_VERSION#v}"
-          if [ -n "$raw" ]; then
-            if [[ ! "$raw" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Invalid desktop_version '${INPUT_VERSION}'. Expected X.Y.Z." >&2
-              exit 1
+          releases_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100")"
+          latest_stable="$(
+            printf '%s' "$releases_json" | jq -r '
+              [.[][] | select((.draft | not) and (.prerelease | not)) | .tag_name
+               | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+               | ltrimstr("v")
+               | split(".") | map(tonumber)]
+              | sort
+              | last
+              | if . == null then "" else map(tostring) | join(".") end
+            '
+          )"
+
+          previous_stable_tag=""
+          if [ -n "$latest_stable" ]; then
+            previous_stable_tag="v${latest_stable}"
+            IFS=. read -r major minor patch <<< "$latest_stable"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              case "${BUMP:-patch}" in
+                patch) version="${major}.${minor}.$((patch + 1))" ;;
+                minor) version="${major}.$((minor + 1)).0" ;;
+                major) version="$((major + 1)).0.0" ;;
+                *)
+                  echo "::error::Invalid bump '${BUMP}'. Expected patch, minor, or major." >&2
+                  exit 1
+                  ;;
+              esac
+              is_prerelease="false"
+              manifest_name="latest-mac.yml"
+            else
+              # Keep nightly builds strictly above the latest stable release so electron-updater
+              # orders nightly updates ahead of the last stable tag.
+              version="${major}.${minor}.$((patch + 1))-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+              is_prerelease="true"
+              manifest_name="nightly-mac.yml"
             fi
-            version="$raw"
-            is_prerelease="false"
-            manifest_name="latest-mac.yml"
           else
-            base_version="$(jq -r '.version' apps/desktop/package.json)"
-            if [[ ! "$base_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::Unexpected apps/desktop/package.json version '${base_version}'; expected X.Y.Z." >&2
+            # No stable Context GitHub Release exists yet. Start Context's own release line at
+            # 1.0.0 when apps/desktop/package.json still holds an upstream 0.x version.
+            pkg_version="$(jq -r '.version' apps/desktop/package.json)"
+            if [[ ! "$pkg_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Unexpected apps/desktop/package.json version '${pkg_version}'; expected X.Y.Z." >&2
               exit 1
             fi
-            version="${base_version}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
-            is_prerelease="true"
-            manifest_name="nightly-mac.yml"
+            IFS=. read -r pkg_major _pkg_minor _pkg_patch <<< "$pkg_version"
+            if [ "$pkg_major" -eq 0 ]; then
+              initial_version="1.0.0"
+            else
+              initial_version="$pkg_version"
+            fi
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              version="$initial_version"
+              is_prerelease="false"
+              manifest_name="latest-mac.yml"
+            else
+              version="${initial_version}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+              is_prerelease="true"
+              manifest_name="nightly-mac.yml"
+            fi
           fi
 
+          tag="v${version}"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" >/dev/null 2>&1; then
+            echo "::error::Tag '${tag}' already exists on ${GITHUB_REPOSITORY}." >&2
+            exit 1
+          fi
+
+          echo "Resolved macOS desktop version: ${version} (tag=${tag}, prerelease=${is_prerelease}, previous_stable=${previous_stable_tag:-none})"
           {
             echo "version=$version"
-            echo "tag=v$version"
+            echo "tag=$tag"
+            echo "previous_stable_tag=$previous_stable_tag"
             echo "is_prerelease=$is_prerelease"
             echo "manifest_name=$manifest_name"
           } >> "$GITHUB_OUTPUT"
@@ -745,6 +803,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.desktop-macos-preflight.outputs.tag }}
+          PREVIOUS_STABLE_TAG: ${{ needs.desktop-macos-preflight.outputs.previous_stable_tag }}
           IS_PRERELEASE: ${{ needs.desktop-macos-preflight.outputs.is_prerelease }}
         run: |
           set -euo pipefail
@@ -758,6 +817,9 @@ jobs:
           if [ "$IS_PRERELEASE" = "true" ]; then
             release_args+=(--prerelease)
           else
+            if [ -n "$PREVIOUS_STABLE_TAG" ]; then
+              release_args+=(--notes-start-tag "$PREVIOUS_STABLE_TAG")
+            fi
             release_args+=(--latest)
           fi
 
