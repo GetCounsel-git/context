@@ -3037,6 +3037,7 @@ export default function ChatView(props: ChatViewProps) {
     isWorking,
     // A waiting run is checkpoint drain; Stop there reaches its background work.
     runIsLive: (isWorking && activeRuntime?.status !== "waiting") || phase === "connecting",
+    mainChat,
     pendingBackgroundTasks,
     turnItems: backgroundWorkTurnItems,
     activePendingApproval,
