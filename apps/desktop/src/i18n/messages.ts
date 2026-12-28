@@ -1,7 +1,8 @@
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 import * as Effect from "effect/Effect";
-import { initializeGT, setLocale } from "gt-i18n";
+import { initializeGT, m as resolveMessage, setLocale } from "gt-i18n";
 
+import { DESKTOP_BRAND } from "../app/DesktopBrand.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 
 /**
@@ -10,7 +11,17 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
  * listener after each switch to a different UI language. Import both from here, not from
  * gt-i18n: this module sets GT up, so English renders before a language is applied.
  */
-export { m, onLocaleChange } from "gt-i18n";
+export { onLocaleChange } from "gt-i18n";
+
+/**
+ * Messages shared with upstream name T3 Code (German compounds write T3-Code). Renaming the
+ * result keeps the message keys, so every translation still matches.
+ */
+export const m = ((...args: Parameters<typeof resolveMessage>) =>
+  resolveMessage(...args)?.replace(
+    /T3[ -]Code/gu,
+    DESKTOP_BRAND.baseName,
+  )) as typeof resolveMessage;
 
 const DEFAULT_LOCALE = "en";
 

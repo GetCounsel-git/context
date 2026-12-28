@@ -3,7 +3,9 @@ import * as Schema from "effect/Schema";
 
 import { compareSemverVersions } from "./semver.ts";
 
-const CLI_RELEASE_REPOSITORY = "pingdotgg/t3code";
+// Context publishes desktop builds here but no CLI archives, so CLI installs and updates report a
+// missing release instead of fetching T3 Code. T3CODE_RELEASE_BASE_URL still selects a mirror.
+const CLI_RELEASE_REPOSITORY = "GetCounsel-git/context";
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
@@ -103,10 +105,9 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
   return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
 }
 
+/** GitHub's `latest` page skips prereleases, so nightly builds are only on the full list. */
 export function desktopDownloadPage(channel: "latest" | "nightly"): string {
-  return channel === "nightly"
-    ? "https://t3.codes/download?channel=nightly"
-    : "https://t3.codes/download";
+  return channel === "nightly" ? CLI_RELEASES_PAGE_URL : `${CLI_RELEASES_PAGE_URL}/latest`;
 }
 
 /**

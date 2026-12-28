@@ -1,4 +1,5 @@
 import { isElectron } from "~/env";
+import { APP_BASE_NAME } from "~/branding";
 import { MessageFileCards, MessageMedia, useMessageImages } from "./TimelineUserMessageRow";
 import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
@@ -169,7 +170,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             : "group/assistant relative min-w-0 px-1 py-0.5"
         }
       >
-        <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+        <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
         <ReplyLeadLine itemId={row.message.id} />
         <div className={isElectron ? "flex w-full min-w-0 items-center gap-1" : undefined}>
           <div
@@ -293,7 +294,7 @@ export function SentMessageTimelineRow({
 
   return (
     <div className="min-w-0 px-1 py-0.5">
-      <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
+      <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
       {/* Sent messages have no message id; citations name their turn item instead. */}
       <AssistantCitationSource
         messageId={MessageId.make(row.id)}

@@ -1,5 +1,7 @@
 # Triage an issue
 
+> This tool files reports with T3 Code, not Context. To report a problem with Context, [open an issue](https://github.com/GetCounsel-git/context/issues).
+
 Let your own coding agent investigate a T3 Code problem—reading local logs/state, inspecting the source for your installed version, checking known issues, and helping draft a GitHub issue. The agent always asks before applying fixes or posting anything.
 
 ## In the app

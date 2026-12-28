@@ -1,11 +1,19 @@
 # Security
 
-Report vulnerabilities to [security@t3.codes](mailto:security@t3.codes). The
-[security policy](.github/SECURITY.md) covers disclosure and safe harbor.
+## Report a vulnerability
 
-The rest of this file is for agents and maintainers auditing T3 Code or triaging
-reports. It defines who is trusted with what, which boundaries a real finding
-crosses, and what is intended. The reasoning behind each boundary lives in
+Please report security problems privately. Do not open a public issue or pull request.
+
+1. Go to the repository's [Security tab](https://github.com/GetCounsel-git/context/security).
+2. Choose **Report a vulnerability** and fill in the form.
+
+Include the Context version, the steps to reproduce the problem and what an attacker could do with it. Leave out real personal data and credentials. We will reply in the private report, and we ask that you give us reasonable time to release a fix before you share details publicly.
+
+Please check that the problem still happens in the latest release. If it is also in [T3 Code](https://github.com/pingdotgg/t3code), which Context is built on, please report it to that project too.
+
+## Security model
+
+The rest of this file is for people auditing the code or triaging reports. Context inherits this model from T3 Code, so it uses that project's names. It defines who is trusted with what, which boundaries a real finding crosses, and what is intended. The reasoning behind each boundary lives in
 [environment auth](docs/internals/04_environment-auth.md),
 [T3 Connect](docs/internals/06_t3-connect.md), and
 [remote environments](docs/internals/05_remote.md); read those before reporting

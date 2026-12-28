@@ -3,6 +3,7 @@ import { ReplyArc, ReplyLeadLine } from "./ReplyLeadLine";
 import { withoutReplyReference } from "./replyContext.logic";
 import { replyToMessage } from "./replyToMessage";
 import { MessageThreadLink, unreadMenuAction, useMessageThreadStatus } from "./MessageThreadStatus";
+import { APP_BASE_NAME } from "~/branding";
 import { isElectron } from "~/env";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
@@ -914,7 +915,7 @@ function UserTimelineRow({
   const userMessage = resolveUserMessagePresentation(row.message);
   const ownerAuthor =
     use(OwnerMessageAuthorContext) ?? gt({ context: "author of the user's own message" })`You`;
-  const author = userMessage.attribution === "t3code" ? "T3 Code" : ownerAuthor;
+  const author = userMessage.attribution === "t3code" ? APP_BASE_NAME : ownerAuthor;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
