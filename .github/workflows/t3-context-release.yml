@@ -1,5 +1,5 @@
-# Counsel fork only. Builds `t3-app` (apps/server `vp pack` bundle + runtime
-# externals manifest + vendored patched externals) on merges to `context-mode`,
+# Context release workflow. Builds `t3-app` (apps/server `vp pack` bundle + runtime
+# externals manifest + vendored patched externals) on merges to `main`,
 # publishes an immutable content-addressed tarball to S3, and atomically updates
 # `channels/canary.json` while preserving `.sidecar`.
 # Manual `workflow_dispatch` with `promote_stable=true` validates and promotes
@@ -15,7 +15,7 @@ name: T3 Context Release
 on:
   push:
     branches:
-      - context-mode
+      - main
     paths:
       - "apps/server/**"
       - "packages/**"
@@ -44,7 +44,7 @@ permissions:
 jobs:
   promote-stable:
     name: Promote canary to stable
-    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && github.event_name == 'workflow_dispatch' && inputs.promote_stable
+    if: github.repository == 'GetCounsel-git/context' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.promote_stable
     concurrency:
       group: t3-context-release-promote
       cancel-in-progress: false
@@ -182,7 +182,7 @@ jobs:
 
   publish-canary:
     name: Build and publish t3-app canary
-    if: github.repository == 'GetCounsel-git/t3code' && github.ref == 'refs/heads/context-mode' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
+    if: github.repository == 'GetCounsel-git/context' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.promote_stable)
     concurrency:
       group: t3-context-release-canary
       cancel-in-progress: false

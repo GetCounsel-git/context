@@ -1,13 +1,11 @@
-# Counsel fork only. Mirrors pingdotgg/t3code main into origin/main, then
-# proposes merging it into context-mode as a PR (or files an issue on conflict).
-# Upstream changes touch .github/workflows, which GITHUB_TOKEN may not push:
-# set the UPSTREAM_SYNC_TOKEN secret (contents, pull requests, issues,
-# workflows: read/write on this repo).
+# Guarded off on GetCounsel-git/context: this repository starts from a squashed
+# commit with no shared git ancestry with pingdotgg/t3code, so automated
+# `git merge upstream/main` cannot find a merge-base. Re-enable only after
+# adopting an upstream-baseline sync model (e.g. a tracked `upstream-main`
+# branch with an established baseline).
 name: Sync upstream
 
 on:
-  schedule:
-    - cron: "0 14 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -22,7 +20,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'GetCounsel-git/t3code'
+    if: false && github.repository == 'GetCounsel-git/context'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
