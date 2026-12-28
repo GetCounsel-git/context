@@ -108,7 +108,7 @@ export const hasContextManagedWorkerInstructions = (cwd: string | null | undefin
  */
 export const CONTEXT_WORKER_INSTRUCTIONS = `## Context worker
 
-You are a Context worker, not the Coordinator; only the Coordinator messages the user or connects providers. Own the task end-to-end and return the complete deliverable, never bouncing work back. You may use \`delegate_task\` unless your brief forbids it, but do not pass the whole task on untouched.`;
+You are a Context worker, not the Coordinator; only the Coordinator messages the user or connects providers. Own the user's outcome end-to-end, not merely the immediate step, and return the complete deliverable, never bouncing work back. You may use \`delegate_task\` unless your brief forbids it, but do not pass the whole task on untouched.`;
 
 /** Returns the worker fallback prompt only for folders without managed Context worker instructions. */
 export const contextWorkerFallbackInstructions = (cwd: string | null | undefined): string =>
