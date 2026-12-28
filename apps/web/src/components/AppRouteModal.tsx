@@ -176,6 +176,8 @@ export function AppRouteModal({
           </DialogPrimitive.Popup>
           {isElectron ? (
             <div
+              // Base UI hides everything outside the popup from screen readers except live regions.
+              aria-live="off"
               // Inherits the viewport's no-drag otherwise, which would cut a hole in the strip above.
               className="pointer-events-none absolute top-(--workspace-controls-top) left-(--workspace-controls-left) flex h-(--workspace-topbar-height) items-center [-webkit-app-region:initial]"
               style={windowControlsInsetStyle}

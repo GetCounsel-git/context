@@ -4322,7 +4322,7 @@ export default function ChatView(props: ChatViewProps) {
           // The shortcuts live inside the drag strip: app-region hit-testing ignores z-index, so
           // a floating sibling over the strip lost its clicks, while a descendant button gets a
           // no-drag hole. The strip is tall enough that messages never scroll under them.
-          <div className="drag-region h-10 shrink-0 wco:h-(--native-titlebar-height) [[data-window-fullscreen]_&]:h-0">
+          <div className="drag-region h-10 shrink-0 wco:h-(--native-titlebar-height)">
             {/* Beside the right panel's toggle in the window's corner; with the panel open inline, the
                 toggle sits over the panel, so these move to the chat's edge. */}
             <ChatSettingsShortcuts
