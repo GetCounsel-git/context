@@ -3149,6 +3149,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   }
 
   if (platform === "mac" && target === "dmg") {
+    if (signed) {
+      const path = yield* Path.Path;
+      const repoRoot = yield* RepoRoot;
+      buildConfig.artifactBuildCompleted = path.join(repoRoot, "scripts/notarize-macos-dmg.ts");
+    }
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
