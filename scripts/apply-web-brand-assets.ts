@@ -17,6 +17,7 @@ import {
 } from "./lib/brand-assets.ts";
 
 const WEB_ASSET_BRANDS = [
+  "context",
   "development",
   "nightly",
   "production",

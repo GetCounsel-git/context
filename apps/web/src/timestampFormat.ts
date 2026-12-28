@@ -1,7 +1,7 @@
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { mSource, getLocale, msg } from "gt-react";
 
-import { DEFAULT_LOCALE } from "./i18n/locales";
+import { isEnglishGtLocale } from "./i18n/initializeI18n";
 import type { MessageResolver } from "./i18n/messages";
 
 function getTimestampFormatOptions(
@@ -162,7 +162,7 @@ export function formatChatTimestampTooltip(
   if (!date) return "";
   const time = formatTime(date, timestampFormat);
   const locale = getLocale();
-  if (locale !== DEFAULT_LOCALE) {
+  if (!isEnglishGtLocale(locale)) {
     const longDate = getLongDateFormatter(locale).format(wallClockAsUtc(date));
     return resolve(
       msg({ context: "message time, then its date" })`${{ time }}, ${{ date: longDate }}`,

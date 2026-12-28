@@ -171,3 +171,17 @@ export function npmReleaseDatabaseMigration(manifest: unknown): number | undefin
   return Option.getOrUndefined(decodeNpmReleaseMigrationManifest(manifest))?.t3code
     .databaseMigration;
 }
+
+const CONTEXT_RELEASE_DATABASE_MIGRATION_PATTERN =
+  /<!--\s*context-database-migration:\s*(\d+)\s*-->/;
+
+/** Highest database migration recorded in a Context GitHub Release body, if present. */
+export function contextReleaseDatabaseMigration(
+  body: string | null | undefined,
+): number | undefined {
+  if (!body) return undefined;
+  const raw = CONTEXT_RELEASE_DATABASE_MIGRATION_PATTERN.exec(body)?.[1];
+  if (raw === undefined) return undefined;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}

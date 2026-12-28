@@ -3,7 +3,15 @@ import {
   ServerNpmReleaseInput,
   type ServerNpmRelease,
 } from "@t3tools/contracts/server";
-import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
+import { APP_BRAND_ENV_VAR, isContextAppBrand, resolveAppBrand } from "@t3tools/shared/appBrand";
+import {
+  cliReleaseChannelOf,
+  cliReleaseIndexPageUrl,
+  contextReleaseDatabaseMigration,
+  npmReleaseDatabaseMigration,
+} from "@t3tools/shared/cliRelease";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -15,7 +23,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import packageJson from "../../package.json" with { type: "json" };
+import { BUILD_MIGRATION_HEAD } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
 
 const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/));
@@ -27,7 +40,19 @@ const decodeManifest = Schema.decodeUnknownOption(
 const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) })),
 );
+const ContextGitHubRelease = Schema.Struct({
+  tag_name: Schema.String,
+  draft: Schema.optionalKey(Schema.Boolean),
+  body: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+const decodeContextGitHubReleases = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(ContextGitHubRelease)),
+);
 const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);
+
+const CONTEXT_RELEASE_INDEX_PAGE_SIZE = 100;
+const CONTEXT_RELEASE_INDEX_MAX_PAGES = 10;
+const CONTEXT_RELEASE_TAG_PATTERN = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
 export class NpmRelease extends Context.Service<
   NpmRelease,
@@ -56,9 +81,88 @@ function toRelease(spec: string, json: string) {
   });
 }
 
+function matchContextGitHubRelease(
+  releases: ReadonlyArray<typeof ContextGitHubRelease.Type>,
+  spec: string,
+): ServerNpmRelease | undefined {
+  for (const release of releases) {
+    if (release.draft) continue;
+    const version = CONTEXT_RELEASE_TAG_PATTERN.exec(release.tag_name)?.[1];
+    if (version === undefined) continue;
+    const matches =
+      spec === "latest"
+        ? cliReleaseChannelOf(version) === "stable"
+        : spec === "nightly"
+          ? cliReleaseChannelOf(version) === "nightly"
+          : version === spec;
+    if (!matches) continue;
+    // Earlier Context releases predate the release-note migration marker; a release at least as
+    // new as this server on Context's 1.0+ line is known to include this build's migrations.
+    const databaseMigration =
+      contextReleaseDatabaseMigration(release.body) ??
+      (compareSemverVersions(version, packageJson.version) >= 0 ? BUILD_MIGRATION_HEAD : undefined);
+    return {
+      version,
+      ...(databaseMigration === undefined ? {} : { databaseMigration }),
+    };
+  }
+  return undefined;
+}
+
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const http = yield* HttpClient.HttpClient;
+  const hostEnvironment = yield* HostProcess.Environment;
+  const isContextBrand = isContextAppBrand(resolveAppBrand(hostEnvironment[APP_BRAND_ENV_VAR]));
+
+  const lookupContextRelease = Effect.fn("NpmRelease.lookupContextRelease")(function* (
+    spec: string,
+  ) {
+    const githubToken =
+      hostEnvironment.GH_TOKEN?.trim() || hostEnvironment.GITHUB_TOKEN?.trim() || undefined;
+    for (let page = 1; page <= CONTEXT_RELEASE_INDEX_MAX_PAGES; page += 1) {
+      const request = HttpClientRequest.get(
+        cliReleaseIndexPageUrl(page, CONTEXT_RELEASE_INDEX_PAGE_SIZE),
+      ).pipe(
+        HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+        HttpClientRequest.setHeader("User-Agent", "context-desktop"),
+      );
+      const authenticatedRequest =
+        githubToken === undefined
+          ? request
+          : HttpClientRequest.setHeader(request, "Authorization", `Bearer ${githubToken}`);
+      const json = yield* http.execute(authenticatedRequest).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.text),
+        Effect.timeout(Duration.seconds(15)),
+        Effect.mapError((error) => {
+          const status =
+            HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError"
+              ? error.reason.response.status
+              : undefined;
+          if (status === 401 || status === 403) {
+            return new ServerNpmReleaseError({
+              reason: "GitHub rejected credentials while checking Context releases.",
+            });
+          }
+          return new ServerNpmReleaseError({
+            reason: "Could not read Context release metadata from GitHub.",
+          });
+        }),
+      );
+      const releases = Option.getOrUndefined(decodeContextGitHubReleases(json));
+      if (releases === undefined) {
+        return yield* new ServerNpmReleaseError({
+          reason: "GitHub returned invalid Context release metadata.",
+        });
+      }
+      const matched = matchContextGitHubRelease(releases, spec);
+      if (matched !== undefined) return matched;
+      if (releases.length < CONTEXT_RELEASE_INDEX_PAGE_SIZE) return null;
+    }
+    return null;
+  });
+
   const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
     const unreachable = new ServerNpmReleaseError({
       reason: "npm is not installed and the public npm registry could not be reached.",
@@ -78,6 +182,9 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
   const npmPermits = yield* Semaphore.make(2);
   const cache = yield* Cache.makeWith(
     Effect.fn("NpmRelease.lookup")(function* (spec: string) {
+      if (isContextBrand) {
+        return yield* lookupContextRelease(spec);
+      }
       // Without npm there is no configured registry to honor, so use the public one.
       const npmPath = yield* resolveCommandPath("npm");
       if (npmPath === null) return yield* lookupPublic(spec);

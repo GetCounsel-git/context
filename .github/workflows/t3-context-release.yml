@@ -807,11 +807,20 @@ jobs:
           IS_PRERELEASE: ${{ needs.desktop-macos-preflight.outputs.is_prerelease }}
         run: |
           set -euo pipefail
+          db_migration="$(node -e '
+            const fs = require("node:fs");
+            const ids = fs.readdirSync("apps/server/src/persistence/Migrations").flatMap((name) => {
+              const id = /^(\d+)_\w+\.ts$/.exec(name)?.[1];
+              return id === undefined ? [] : [Number(id)];
+            });
+            process.stdout.write(String(Math.max(0, ...ids)));
+          ')"
           release_args=(
             release create "$TAG"
             release-assets/*
             --target "$GITHUB_SHA"
             --title "Context ${TAG}"
+            --notes "<!-- context-database-migration: ${db_migration} -->"
             --generate-notes
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
