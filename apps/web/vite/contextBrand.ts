@@ -85,6 +85,10 @@ export function contextBrandPlugin(brand: AppBrand): Plugin {
         ]),
       );
       server.middlewares.use((req, res, next) => {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          next();
+          return;
+        }
         const pathname = req.url?.split("?", 1)[0];
         const sourcePath = pathname ? overridesByPath.get(pathname) : undefined;
         if (!sourcePath || !NodeFS.existsSync(sourcePath)) {
@@ -92,8 +96,10 @@ export function contextBrandPlugin(brand: AppBrand): Plugin {
           return;
         }
         const ext = NodePath.extname(sourcePath);
+        const body = NodeFS.readFileSync(sourcePath);
         res.setHeader("Content-Type", ICON_CONTENT_TYPES[ext] ?? "application/octet-stream");
-        res.end(NodeFS.readFileSync(sourcePath));
+        res.setHeader("Content-Length", String(body.byteLength));
+        res.end(req.method === "HEAD" ? undefined : body);
       });
     },
     closeBundle() {

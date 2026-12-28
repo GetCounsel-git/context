@@ -104,12 +104,6 @@ const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
   DesktopAssetProbeError,
   FileSystem.FileSystem | DesktopEnvironment.DesktopEnvironment
 > {
-  if (ext === "png") {
-    const contextIcon = yield* resolveResourcePath("context-icon.png");
-    if (Option.isSome(contextIcon)) {
-      return contextIcon;
-    }
-  }
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const sourceTreeIconPath = resolveSourceTreeIconPath(environment, ext);
@@ -129,7 +123,16 @@ const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
     }
   }
 
-  return yield* resolveResourcePath(`icon.${ext}`);
+  const packagedIcon = yield* resolveResourcePath(`icon.${ext}`);
+  if (Option.isSome(packagedIcon)) {
+    return packagedIcon;
+  }
+
+  if (ext === "png" && DESKTOP_BRAND.baseName === "Context") {
+    return yield* resolveResourcePath("context-icon.png");
+  }
+
+  return Option.none<string>();
 });
 
 /** @public */

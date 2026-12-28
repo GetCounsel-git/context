@@ -4,7 +4,12 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts/environment";
-import { APP_BRAND_ENV_VAR, isContextAppBrand, resolveAppBrand } from "@t3tools/shared/appBrand";
+import {
+  APP_BRAND_ENV_VAR,
+  isContextAppBrand,
+  resolveAppBrand,
+  type AppBrand,
+} from "@t3tools/shared/appBrand";
 import { findVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { MAX_SOCKET_ACK_WINDOW } from "@t3tools/shared/socketFrameParts";
@@ -35,6 +40,8 @@ import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
+
+declare const __T3CODE_BUILD_APP_BRAND__: AppBrand | undefined;
 
 export class ServerEnvironmentIdPersistenceError extends Schema.TaggedError<ServerEnvironmentIdPersistenceError>()(
   "ServerEnvironmentIdPersistenceError",
@@ -197,7 +204,11 @@ export const make = Effect.gen(function* () {
   const hostPlatform = yield* HostProcess.Platform;
   const hostArchitecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
-  const isContextBrand = isContextAppBrand(resolveAppBrand(hostEnvironment[APP_BRAND_ENV_VAR]));
+  const buildAppBrand =
+    typeof __T3CODE_BUILD_APP_BRAND__ === "undefined" ? undefined : __T3CODE_BUILD_APP_BRAND__;
+  const isContextBrand = isContextAppBrand(
+    resolveAppBrand(hostEnvironment[APP_BRAND_ENV_VAR] ?? buildAppBrand),
+  );
   const hostLibc = hostPlatform === "linux" ? yield* HostProcess.LinuxLibc : undefined;
   const environmentId = yield* identity.getEnvironmentId;
   const cwdBaseName = path.basename(serverConfig.cwd).trim();

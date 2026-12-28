@@ -3,10 +3,17 @@ import {
   ServerNpmReleaseInput,
   type ServerNpmRelease,
 } from "@t3tools/contracts/server";
-import { APP_BRAND_ENV_VAR, isContextAppBrand, resolveAppBrand } from "@t3tools/shared/appBrand";
 import {
+  APP_BRAND_ENV_VAR,
+  isContextAppBrand,
+  resolveAppBrand,
+  type AppBrand,
+} from "@t3tools/shared/appBrand";
+import {
+  cliReleaseByTagUrl,
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
+  cliReleaseLatestUrl,
   contextReleaseDatabaseMigration,
   npmReleaseDatabaseMigration,
 } from "@t3tools/shared/cliRelease";
@@ -27,9 +34,9 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-import packageJson from "../../package.json" with { type: "json" };
-import { BUILD_MIGRATION_HEAD } from "../persistence/Migrations.ts";
 import * as ProcessRunner from "../processRunner.ts";
+
+declare const __T3CODE_BUILD_APP_BRAND__: AppBrand | undefined;
 
 const Version = Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/));
 const Manifest = Schema.Struct({ version: Version, t3code: Schema.optionalKey(Schema.Unknown) });
@@ -43,8 +50,12 @@ const decodeError = Schema.decodeUnknownOption(
 const ContextGitHubRelease = Schema.Struct({
   tag_name: Schema.String,
   draft: Schema.optionalKey(Schema.Boolean),
+  prerelease: Schema.optionalKey(Schema.Boolean),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
+const decodeContextGitHubRelease = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ContextGitHubRelease),
+);
 const decodeContextGitHubReleases = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(ContextGitHubRelease)),
 );
@@ -53,6 +64,7 @@ const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);
 const CONTEXT_RELEASE_INDEX_PAGE_SIZE = 100;
 const CONTEXT_RELEASE_INDEX_MAX_PAGES = 10;
 const CONTEXT_RELEASE_TAG_PATTERN = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+const CONTEXT_STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 
 export class NpmRelease extends Context.Service<
   NpmRelease,
@@ -81,49 +93,64 @@ function toRelease(spec: string, json: string) {
   });
 }
 
-function matchContextGitHubRelease(
-  releases: ReadonlyArray<typeof ContextGitHubRelease.Type>,
+function toContextServerRelease(
+  release: typeof ContextGitHubRelease.Type,
   spec: string,
 ): ServerNpmRelease | undefined {
+  if (release.draft) return undefined;
+  const version = CONTEXT_RELEASE_TAG_PATTERN.exec(release.tag_name)?.[1];
+  if (version === undefined) return undefined;
+  const matches =
+    spec === "latest"
+      ? release.prerelease !== true && CONTEXT_STABLE_VERSION_PATTERN.test(version)
+      : spec === "nightly"
+        ? cliReleaseChannelOf(version) === "nightly"
+        : version === spec;
+  if (!matches) return undefined;
+  // Require the explicit release-note migration marker; missing markers stay undefined so track
+  // switches fail closed rather than guessing compatibility from the local server's schema head.
+  const databaseMigration = contextReleaseDatabaseMigration(release.body);
+  return {
+    version,
+    ...(databaseMigration === undefined ? {} : { databaseMigration }),
+  };
+}
+
+function pickNewestContextRelease(
+  releases: ReadonlyArray<typeof ContextGitHubRelease.Type>,
+  spec: string,
+  currentBest: ServerNpmRelease | undefined,
+): ServerNpmRelease | undefined {
+  let best = currentBest;
   for (const release of releases) {
-    if (release.draft) continue;
-    const version = CONTEXT_RELEASE_TAG_PATTERN.exec(release.tag_name)?.[1];
-    if (version === undefined) continue;
-    const matches =
-      spec === "latest"
-        ? cliReleaseChannelOf(version) === "stable"
-        : spec === "nightly"
-          ? cliReleaseChannelOf(version) === "nightly"
-          : version === spec;
-    if (!matches) continue;
-    // Earlier Context releases predate the release-note migration marker; a release at least as
-    // new as this server on Context's 1.0+ line is known to include this build's migrations.
-    const databaseMigration =
-      contextReleaseDatabaseMigration(release.body) ??
-      (compareSemverVersions(version, packageJson.version) >= 0 ? BUILD_MIGRATION_HEAD : undefined);
-    return {
-      version,
-      ...(databaseMigration === undefined ? {} : { databaseMigration }),
-    };
+    const candidate = toContextServerRelease(release, spec);
+    if (
+      candidate !== undefined &&
+      (best === undefined || compareSemverVersions(candidate.version, best.version) > 0)
+    ) {
+      best = candidate;
+    }
   }
-  return undefined;
+  return best;
 }
 
 export const make = Effect.fn("NpmRelease.make")(function* () {
   const runner = yield* ProcessRunner.ProcessRunner;
   const http = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
-  const isContextBrand = isContextAppBrand(resolveAppBrand(hostEnvironment[APP_BRAND_ENV_VAR]));
+  const buildAppBrand =
+    typeof __T3CODE_BUILD_APP_BRAND__ === "undefined" ? undefined : __T3CODE_BUILD_APP_BRAND__;
+  const isContextBrand = isContextAppBrand(
+    resolveAppBrand(hostEnvironment[APP_BRAND_ENV_VAR] ?? buildAppBrand),
+  );
 
   const lookupContextRelease = Effect.fn("NpmRelease.lookupContextRelease")(function* (
     spec: string,
   ) {
     const githubToken =
       hostEnvironment.GH_TOKEN?.trim() || hostEnvironment.GITHUB_TOKEN?.trim() || undefined;
-    for (let page = 1; page <= CONTEXT_RELEASE_INDEX_MAX_PAGES; page += 1) {
-      const request = HttpClientRequest.get(
-        cliReleaseIndexPageUrl(page, CONTEXT_RELEASE_INDEX_PAGE_SIZE),
-      ).pipe(
+    const fetchGitHubJson = (url: string, options?: { readonly allowNotFound?: boolean }) => {
+      const request = HttpClientRequest.get(url).pipe(
         HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
         HttpClientRequest.setHeader("User-Agent", "context-desktop"),
       );
@@ -131,16 +158,31 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
         githubToken === undefined
           ? request
           : HttpClientRequest.setHeader(request, "Authorization", `Bearer ${githubToken}`);
-      const json = yield* http.execute(authenticatedRequest).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap((response) => response.text),
+      return http.execute(authenticatedRequest).pipe(
+        Effect.flatMap((response) =>
+          options?.allowNotFound && response.status === 404
+            ? Effect.succeed(Option.none<string>())
+            : HttpClientResponse.filterStatusOk(response).pipe(
+                Effect.flatMap((ok) => ok.text),
+                Effect.asSome,
+              ),
+        ),
         Effect.timeout(Duration.seconds(15)),
         Effect.mapError((error) => {
-          const status =
+          const response =
             HttpClientError.isHttpClientError(error) && error.reason._tag === "StatusCodeError"
-              ? error.reason.response.status
+              ? error.reason.response
               : undefined;
-          if (status === 401 || status === 403) {
+          const status = response?.status;
+          if (
+            status === 403 &&
+            (githubToken === undefined || response?.headers["x-ratelimit-remaining"] === "0")
+          ) {
+            return new ServerNpmReleaseError({
+              reason: "GitHub rate-limited Context release lookups. Try again later.",
+            });
+          }
+          if (status === 401 || (status === 403 && githubToken !== undefined)) {
             return new ServerNpmReleaseError({
               reason: "GitHub rejected credentials while checking Context releases.",
             });
@@ -150,17 +192,54 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
           });
         }),
       );
-      const releases = Option.getOrUndefined(decodeContextGitHubReleases(json));
+    };
+
+    // Fast paths avoid paginating the full index and preserve GitHub's anonymous rate limit.
+    if (spec !== "latest" && spec !== "nightly") {
+      const json = yield* fetchGitHubJson(cliReleaseByTagUrl(spec), { allowNotFound: true });
+      if (Option.isNone(json)) return null;
+      const release = Option.getOrUndefined(decodeContextGitHubRelease(json.value));
+      if (release === undefined) {
+        return yield* new ServerNpmReleaseError({
+          reason: "GitHub returned invalid Context release metadata.",
+        });
+      }
+      return toContextServerRelease(release, spec) ?? null;
+    }
+
+    if (spec === "latest") {
+      const latestJson = yield* fetchGitHubJson(cliReleaseLatestUrl(), { allowNotFound: true });
+      if (Option.isSome(latestJson)) {
+        const release = Option.getOrUndefined(decodeContextGitHubRelease(latestJson.value));
+        if (release === undefined) {
+          return yield* new ServerNpmReleaseError({
+            reason: "GitHub returned invalid Context release metadata.",
+          });
+        }
+        const matched = toContextServerRelease(release, spec);
+        if (matched !== undefined) return matched;
+      }
+    }
+
+    let best: ServerNpmRelease | undefined;
+    for (let page = 1; page <= CONTEXT_RELEASE_INDEX_MAX_PAGES; page += 1) {
+      const json = yield* fetchGitHubJson(
+        cliReleaseIndexPageUrl(page, CONTEXT_RELEASE_INDEX_PAGE_SIZE),
+      );
+      const releases = Option.isSome(json)
+        ? Option.getOrUndefined(decodeContextGitHubReleases(json.value))
+        : undefined;
       if (releases === undefined) {
         return yield* new ServerNpmReleaseError({
           reason: "GitHub returned invalid Context release metadata.",
         });
       }
-      const matched = matchContextGitHubRelease(releases, spec);
-      if (matched !== undefined) return matched;
-      if (releases.length < CONTEXT_RELEASE_INDEX_PAGE_SIZE) return null;
+      best = pickNewestContextRelease(releases, spec, best);
+      if (best !== undefined || releases.length < CONTEXT_RELEASE_INDEX_PAGE_SIZE) {
+        return best ?? null;
+      }
     }
-    return null;
+    return best ?? null;
   });
 
   const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
