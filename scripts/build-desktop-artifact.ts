@@ -1136,6 +1136,10 @@ export const WSL_RUNTIME_EXTRA_RESOURCES = [
   WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
 ] as const;
 export const DESKTOP_EXTRA_RESOURCES = [
+  // Both licenses must travel with every copy of the app.
+  { from: "LICENSE", to: "LICENSE" },
+  { from: "LICENSE-MIT", to: "LICENSE-MIT" },
+  { from: "NOTICE", to: "NOTICE" },
   {
     from: "apps/desktop/resources/context-icon.png",
     to: "resources/context-icon.png",
@@ -4175,6 +4179,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+  for (const file of ["LICENSE", "LICENSE-MIT", "NOTICE"]) {
+    yield* fs.copyFile(path.join(repoRoot, file), path.join(stageAppDir, file));
+  }
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
     yield* fs.makeDirectory(extensionDir, { recursive: true });

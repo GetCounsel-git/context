@@ -28,7 +28,9 @@ Context sends no usage data, install IDs or automatic crash reports. See [Produc
 
 ## Will Context send emails or messages without asking?
 
-Emails and chat messages wait on a card until you send them. Calendar changes that reach people outside your organization also wait for you. Other calendar changes are made right away.
+It is told to prepare a draft and wait for you to send it. For the Gmail and Outlook connections in Claude and Codex, and for Slack and Teams in Claude, the direct send tools are also turned off. If you connect other tools that can send messages, check their permissions first.
+
+Calendar changes that reach people outside your organization also wait for you. Other calendar changes are made right away.
 
 ## Which computers does it run on?
 

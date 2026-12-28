@@ -105,9 +105,9 @@ export function desktopUpdateChannelOf(version: string): "latest" | "nightly" {
   return cliReleaseChannelOf(version) === "nightly" ? "nightly" : "latest";
 }
 
-/** GitHub's `latest` page skips prereleases, so nightly builds are only on the full list. */
-export function desktopDownloadPage(channel: "latest" | "nightly"): string {
-  return channel === "nightly" ? CLI_RELEASES_PAGE_URL : `${CLI_RELEASES_PAGE_URL}/latest`;
+/** The full list serves both channels: GitHub's `latest` page skips prereleases. */
+export function desktopDownloadPage(_channel: "latest" | "nightly"): string {
+  return CLI_RELEASES_PAGE_URL;
 }
 
 /**

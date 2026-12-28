@@ -1,6 +1,6 @@
 import { resolveLocale } from "@t3tools/client-runtime/locales";
 import * as Effect from "effect/Effect";
-import { initializeGT, m as resolveMessage, setLocale } from "gt-i18n";
+import { initializeGT, isMsg, m as resolveMessage, setLocale } from "gt-i18n";
 
 import { DESKTOP_BRAND } from "../app/DesktopBrand.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -15,13 +15,20 @@ export { onLocaleChange } from "gt-i18n";
 
 /**
  * Messages shared with upstream name T3 Code (German compounds write T3-Code). Renaming the
- * result keeps the message keys, so every translation still matches.
+ * result keeps the message keys, so every translation still matches. A message whose own values
+ * contain the name, such as a folder path, is left alone so the value stays correct.
  */
-export const m = ((...args: Parameters<typeof resolveMessage>) =>
-  resolveMessage(...args)?.replace(
-    /T3[ -]Code/gu,
-    DESKTOP_BRAND.baseName,
-  )) as typeof resolveMessage;
+const UPSTREAM_NAME = /T3[ -]Code/u;
+export const m = ((...args: Parameters<typeof resolveMessage>) => {
+  const text = resolveMessage(...args);
+  const [message] = args;
+  if (
+    isMsg(message) &&
+    Object.values(message.values).some((value) => UPSTREAM_NAME.test(String(value)))
+  )
+    return text;
+  return text?.replaceAll(new RegExp(UPSTREAM_NAME, "gu"), DESKTOP_BRAND.baseName);
+}) as typeof resolveMessage;
 
 const DEFAULT_LOCALE = "en";
 

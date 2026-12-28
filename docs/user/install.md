@@ -4,7 +4,7 @@ Context is a desktop app for macOS. It works through an AI account you already h
 
 ## Desktop app
 
-1. Download the latest `.dmg` from [GitHub Releases](https://github.com/GetCounsel-git/context/releases/latest). Choose `arm64` for a Mac with Apple silicon, or `x64` for an Intel Mac.
+1. Download the latest `.dmg` from [GitHub Releases](https://github.com/GetCounsel-git/context/releases). Choose `arm64` for a Mac with Apple silicon, or `x64` for an Intel Mac.
 2. Open it and drag **Context** to **Applications**.
 3. Open Context and connect a [provider](#providers).
 
