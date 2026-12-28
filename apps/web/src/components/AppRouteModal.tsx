@@ -12,9 +12,12 @@ import {
 } from "react";
 
 import { getCommandPaletteOpener } from "../commandPaletteStore";
+import { isElectron } from "../env";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
 import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../lib/workspaceFocus";
+import { useWindowControlsInsetStyle } from "./AppSidebarLayout";
 import { useCloseAppModal } from "./sidebar/mainAppLocation";
+import { TitlebarHistoryNavigation } from "./sidebar/SidebarChrome";
 import { GlobalVoiceInputIndicator } from "./chat/GlobalVoiceInputIndicator";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
@@ -53,6 +56,7 @@ export function AppRouteModal({
   // buttons). Below sm the modal fills the window and leaves that strip empty; above it the
   // 1.5rem and 2.5rem insets are shorter than the strip.
   const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const windowControlsInsetStyle = useWindowControlsInsetStyle();
   const router = useRouter();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- popups opened before a keyboard shortcut opened the modal would stay drawn above it
   useEffect(closeOpenPopups, []);
@@ -170,6 +174,17 @@ export function AppRouteModal({
             {children}
             <GlobalVoiceInputIndicator />
           </DialogPrimitive.Popup>
+          {isElectron ? (
+            <div
+              // Base UI hides everything outside the popup from screen readers except live regions.
+              aria-live="off"
+              // Inherits the viewport's no-drag otherwise, which would cut a hole in the strip above.
+              className="pointer-events-none absolute top-(--workspace-controls-top) left-(--workspace-controls-left) flex h-(--workspace-topbar-height) items-center [-webkit-app-region:initial]"
+              style={windowControlsInsetStyle}
+            >
+              <TitlebarHistoryNavigation />
+            </div>
+          ) : null}
         </DialogPrimitive.Viewport>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>

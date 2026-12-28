@@ -4319,20 +4319,18 @@ export default function ChatView(props: ChatViewProps) {
         }
       >
         {embedded ? null : isElectron ? (
-          <div className="@container shrink-0">
-            {/* The shortcuts live inside the drag strip: app-region hit-testing ignores z-index, so
-                a floating sibling over the strip lost its clicks, while a descendant button gets a
-                no-drag hole. */}
-            <div className="drag-region h-10 @min-[60rem]:h-4 wco:h-(--native-titlebar-height) [[data-window-fullscreen]_&]:h-0">
-              {/* Beside the right panel's toggle in the window's corner; with the panel open inline, the
-                  toggle sits over the panel, so these move to the chat's edge. */}
-              <ChatSettingsShortcuts
-                className={cn("top-3", inlineRightPanelOwnsTitleBar ? "end-3" : "end-11")}
-                environmentId={activeThread.environmentId}
-                label={activeEnvironment?.label ?? gt`this computer`}
-                onAddScheduleToChat={addScheduleToChatStable}
-              />
-            </div>
+          // The shortcuts live inside the drag strip: app-region hit-testing ignores z-index, so
+          // a floating sibling over the strip lost its clicks, while a descendant button gets a
+          // no-drag hole. The strip is tall enough that messages never scroll under them.
+          <div className="drag-region h-10 shrink-0 wco:h-(--native-titlebar-height)">
+            {/* Beside the right panel's toggle in the window's corner; with the panel open inline, the
+                toggle sits over the panel, so these move to the chat's edge. */}
+            <ChatSettingsShortcuts
+              className={cn("top-3", inlineRightPanelOwnsTitleBar ? "end-3" : "end-11")}
+              environmentId={activeThread.environmentId}
+              label={activeEnvironment?.label ?? gt`this computer`}
+              onAddScheduleToChat={addScheduleToChatStable}
+            />
           </div>
         ) : (
           <header

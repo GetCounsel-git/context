@@ -51,7 +51,9 @@ interface AppModalReturnLocation {
 // stack, because a page opened from a modal (the project importer) can be left back to that modal.
 let appModalReturnLocations: AppModalReturnLocation[] = [];
 let initialHistoryIndex = 0;
-let appModalEntryKeys: string[] = [];
+// Each modal entry's current keys, by history index: the router's, checked on arrival, and the
+// browser's, which is readable before Forward is taken.
+const appModalEntryKeys = new Map<number, string[]>();
 // Modal entries left as forward history when a modal closed on the document's first entry. Kept
 // in session storage because going Back past that entry and Forward again reloads the document.
 const DISMISSED_APP_MODAL_ENTRIES_KEY = "t3code:dismissed-app-modal-entries";
@@ -74,6 +76,13 @@ function dismissAppModalEntries(keys: readonly string[]) {
   } catch {}
 }
 
+/** Whether Forward leads to a modal that was closed, which only returns to the current page. */
+export function isForwardEntryDismissed(): boolean {
+  const { currentEntry } = window.navigation;
+  const next = currentEntry && window.navigation.entries()[currentEntry.index + 1];
+  return next != null && readDismissedAppModalEntryKeys().includes(next.key);
+}
+
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
@@ -92,12 +101,16 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
       }
     }
     if (isAppModalPage(pathname)) {
-      const key = router.state.location.state.__TSR_key;
-      if (key) appModalEntryKeys.push(key);
+      const browserHistory = window.navigation as Navigation | undefined;
+      const keys = [router.state.location.state.__TSR_key, browserHistory?.currentEntry?.key];
+      appModalEntryKeys.set(
+        historyIndex,
+        keys.filter((key) => key !== undefined),
+      );
       return;
     }
-    const isOverAppModal = appModalEntryKeys.length > 0;
-    appModalEntryKeys = [];
+    const isOverAppModal = appModalEntryKeys.size > 0;
+    appModalEntryKeys.clear();
     const returnLocation = appModalReturnLocations.at(-1);
     // Leaving the importer forward closes Settings too: step back to the page Settings opened
     // over and push again, so the modal's entries are dropped as when Settings closes.
@@ -166,7 +179,7 @@ export function useCloseAppModal() {
     // Stepping back past this document's first entry reloads the page, so return to that entry
     // itself: the modal stays a forward stop rather than becoming a duplicate back stop.
     if (returnIndex === initialHistoryIndex) {
-      dismissAppModalEntries(appModalEntryKeys);
+      dismissAppModalEntries([...appModalEntryKeys.values()].flat());
       return router.history.go(-steps);
     }
     // Go back to the entry before the return page and push it again: only a push drops the
