@@ -1,22 +1,32 @@
 <?xml version="1.0"?>
 <!-- Finder draws icon labels in black over a picture, even in dark mode, so this stays light. Its title bar crops the bottom 32px. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="864" viewBox="0 0 640 432">
-  <rect width="640" height="432" fill="#FCFCFC"/>
+  <rect width="640" height="432" fill="#F4F4F5"/>
+  <!-- Zero-length round dashes draw the dots. They start below Finder's icon labels, which end near y=300. -->
+  <g stroke="#D1D1D3" stroke-linecap="round" stroke-dasharray="0 16" fill="none">
+    <path d="M8 328H640" stroke-width="1.6"/>
+    <path d="M8 344H640" stroke-width="2.5"/>
+    <path d="M8 360H640" stroke-width="3.4"/>
+    <path d="M8 376H640" stroke-width="4.3"/>
+    <path d="M8 392H640" stroke-width="5.2"/>
+    <path d="M8 408H640" stroke-width="6.1"/>
+    <path d="M8 424H640" stroke-width="7.0"/>
+  </g>
   <!-- The Context dot mark. -->
   <g fill="#18181B">
-    <circle cx="44" cy="36" r="3.56"/>
-    <circle cx="44.00" cy="25.60" r="2.44"/>
-    <circle cx="51.35" cy="28.65" r="2.44"/>
-    <circle cx="54.40" cy="36.00" r="2.44"/>
-    <circle cx="51.35" cy="43.35" r="2.44"/>
-    <circle cx="44.00" cy="46.40" r="2.44"/>
-    <circle cx="36.65" cy="43.35" r="2.44"/>
-    <circle cx="33.60" cy="36.00" r="2.44"/>
-    <circle cx="36.65" cy="28.65" r="2.44"/>
+    <circle cx="320.00" cy="44.00" r="3.56"/>
+    <circle cx="330.40" cy="44.00" r="2.44"/>
+    <circle cx="327.35" cy="51.35" r="2.44"/>
+    <circle cx="320.00" cy="54.40" r="2.44"/>
+    <circle cx="312.65" cy="51.35" r="2.44"/>
+    <circle cx="309.60" cy="44.00" r="2.44"/>
+    <circle cx="312.65" cy="36.65" r="2.44"/>
+    <circle cx="320.00" cy="33.60" r="2.44"/>
+    <circle cx="327.35" cy="36.65" r="2.44"/>
   </g>
   <!-- The build fills this in; it is empty on stable. -->
   <text x="607" y="40" fill="#71717A" font-family="Helvetica Neue" font-size="12" text-anchor="end">{{channelLabel}}</text>
-  <text x="320" y="106" fill="#18181B" font-family="Helvetica Neue" font-size="20" font-weight="500" text-anchor="middle">Drag Context to Applications</text>
+  <text x="320" y="102" fill="#18181B" font-family="Helvetica Neue" font-size="20" font-weight="500" text-anchor="middle">Drag Context to Applications</text>
   <!-- An arrow in the mark's dots. -->
   <g fill="#18181B">
     <circle cx="287" cy="214" r="2.3"/>
@@ -31,5 +41,4 @@
     <circle cx="331" cy="192" r="2.3"/>
     <circle cx="331" cy="236" r="2.3"/>
   </g>
-  <text x="320" y="364" fill="#71717A" font-family="Helvetica Neue" font-size="12" text-anchor="middle">Then open it from your Applications folder.</text>
 </svg>
