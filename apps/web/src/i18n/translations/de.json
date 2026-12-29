@@ -4234,6 +4234,7 @@
   "518ab3d00c796a64": "Suchergebnis",
   "518bcedca1107e81": "Projekt anheften",
   "51922e4821d3a5fd": [["provider"], "-MCP-Server werden gestartet"],
+  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [
     ["status", "select", { "completed": "MCP-Server aufgelistet", "declined": "Auflisten der MCP-Server abgelehnt", "failed": "MCP-Server konnten nicht aufgelistet werden", "inProgress": "MCP-Server werden aufgelistet", "other": "MCP-Server werden aufgelistet", "stopped": "Auflisten der MCP-Server abgebrochen" }]
   ],

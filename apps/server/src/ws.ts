@@ -3508,7 +3508,6 @@ const layerWsRpc = (
         const contextConnectors =
           Option.getOrUndefined(yield* Effect.serviceOption(ContextConnectors.ContextConnectors)) ??
           (yield* ContextConnectors.make);
-        const contextGetToKnow = yield* makeContextGetToKnow(contextConnectors);
         const contextMessageThreads =
           Option.getOrUndefined(
             yield* Effect.serviceOption(ContextMessageThreads.ContextMessageThreads),
@@ -3579,6 +3578,10 @@ const layerWsRpc = (
         const repositoryIdentityResolver =
           yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
+        const contextGetToKnow = yield* makeContextGetToKnow(
+          contextConnectors,
+          agentSessionScanner,
+        );
         const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;

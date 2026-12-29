@@ -3885,6 +3885,7 @@
   "518ab3d00c796a64": "검색 결과",
   "518bcedca1107e81": "프로젝트 고정",
   "51922e4821d3a5fd": [["provider"], " MCP 서버 시작 중"],
+  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [["status", "select", { "completed": "MCP 서버 목록을 불러옴", "declined": "MCP 서버 목록 보기가 거부됨", "failed": "MCP 서버 목록을 불러오지 못함", "inProgress": "MCP 서버 목록을 불러오는 중", "other": "MCP 서버 목록을 불러오는 중", "stopped": "MCP 서버 목록 보기를 중단함" }]],
   "51a0a7b4979ebaaf": "시스템 모양 따르기",
   "51ad61d5f3c5a30e": [["source"], " 저장소"],
