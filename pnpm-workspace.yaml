@@ -100,7 +100,7 @@ catalog:
   undici: 8.12.4
   vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   vite-plus: 1.9.0
-  ws: 8.22.0
+  ws: 8.23.4
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
   # web renders with, so both must resolve to one version.
@@ -244,6 +244,19 @@ overrides:
   # zod 3 has a high advisory (GHSA-mrhx-c7xc-m3w5) fixed only in 4.6.6. @vercel/config only
   # builds a z.object of z.string().regex() and calls parse, which zod 4 keeps unchanged.
   "@vercel/config>zod": 4.6.7
+  # cross-spawn < 7.1.1 has Windows command/argument injection advisories (GHSA-ghv9-86vm-4v8m,
+  # GHSA-w3gc-668g-rf8f, GHSA-m6qr-m48x-3xhh). @opencode-ai/sdk@1.15.13 pins 7.0.6.
+  "cross-spawn@^7": 7.1.2
+  # ws 7 < 7.5.14 has an autoPong memory exhaustion advisory (GHSA-37g9-w4hg-h9qr).
+  "ws@^7": 7.5.16
+  # hast-util-raw 9.2.2 moves rehype-raw from parse5 7.3.0 to parse5 ^8.1.0, and parse5 8.1.1
+  # fixes the low-surrogate DoS advisory (GHSA-wp8c-jm64-5g84) across all parse5 consumers.
+  "hast-util-raw@^9": 9.2.2
+  "parse5@^8": 8.1.1
+  # dompurify < 3.5.0 has SAFE_FOR_TEMPLATES advisories (GHSA-hrxw-jjj6-2g2j, GHSA-qm7q-q8h9-jg8q).
+  "dompurify@^3": 3.5.2
+  # tar < 7.5.24 has a non-finite PAX size advisory (GHSA-ph3c-p786-j4rp).
+  "tar@^7": 7.5.24
 
 packageExtensions:
   # Our patch makes @effect/vitest import vite-plus/test. A catalog: spec here
