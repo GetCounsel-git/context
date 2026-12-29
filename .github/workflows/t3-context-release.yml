@@ -62,7 +62,7 @@ on:
         required: false
         default: false
       bump:
-        description: "Stable macOS desktop version bump (ignored when promote_stable is checked)"
+        description: "Stable macOS desktop version bump. The first stable release is always 1.0.0. Ignored when promote_stable is checked"
         type: choice
         required: false
         default: patch
@@ -633,8 +633,9 @@ jobs:
     name: Build and sign macOS desktop (${{ matrix.arch }})
     needs: [desktop-macos-preflight]
     if: needs.desktop-macos-preflight.outputs.configured == 'true'
+    # GitHub cancels the older waiting run in a group, so a merge must not share one with a stable release.
     concurrency:
-      group: t3-context-release-desktop-macos-${{ matrix.arch }}
+      group: t3-context-release-desktop-macos-${{ matrix.arch }}-${{ github.event_name }}
       cancel-in-progress: false
     runs-on: macos-26
     timeout-minutes: 45
@@ -763,7 +764,7 @@ jobs:
     needs: [desktop-macos-preflight, desktop-macos]
     if: needs.desktop-macos-preflight.outputs.configured == 'true' && needs.desktop-macos.result == 'success'
     concurrency:
-      group: t3-context-release-desktop-macos-publish
+      group: t3-context-release-desktop-macos-publish-${{ github.event_name }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -818,22 +819,23 @@ jobs:
             if (ids.length === 0) throw new Error("No migration ids found");
             process.stdout.write(String(Math.max(...ids)));
           ')"
+          notes="<!-- context-database-migration: ${db_migration} -->"
           release_args=(
             release create "$TAG"
             release-assets/*
             --target "$GITHUB_SHA"
             --title "Context ${TAG}"
-            --notes "<!-- context-database-migration: ${db_migration} -->"
-            --generate-notes
           )
           if [ "$IS_PRERELEASE" = "true" ]; then
-            release_args+=(--prerelease)
+            release_args+=(--prerelease --generate-notes)
+          elif [ -n "$PREVIOUS_STABLE_TAG" ]; then
+            release_args+=(--latest --generate-notes --notes-start-tag "$PREVIOUS_STABLE_TAG")
           else
-            if [ -n "$PREVIOUS_STABLE_TAG" ]; then
-              release_args+=(--notes-start-tag "$PREVIOUS_STABLE_TAG")
-            fi
+            # Generated notes would only list changes since the last nightly.
+            notes+=$'\n\nThe first stable release of Context.'
             release_args+=(--latest)
           fi
+          release_args+=(--notes "$notes")
 
           release_url="$(gh "${release_args[@]}")"
           echo "Published ${release_url}"

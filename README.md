@@ -7,7 +7,7 @@
 <p align="center">Handle all your work from a single chat.</p>
 
 <p align="center">
-  <a href="https://github.com/GetCounsel-git/context/releases"><strong>Download for macOS</strong></a> ·
+  <a href="https://github.com/GetCounsel-git/context/releases/latest"><strong>Download for macOS</strong></a> ·
   <a href="./docs/user/install.md">Install guide</a> ·
   <a href="./docs/user/faq.md">FAQ</a> ·
   <a href="./CONTRIBUTING.md">Contributing</a>
@@ -29,7 +29,7 @@ Your history and memory are stored on your computer, and the app sends no usage 
 
 ## Download
 
-Get the latest version from [GitHub Releases](https://github.com/GetCounsel-git/context/releases). Context is available for Macs with Apple silicon or Intel.
+Get the latest version from [GitHub Releases](https://github.com/GetCounsel-git/context/releases/latest). Context is available for Macs with Apple silicon or Intel.
 
 Open the `.dmg`, drag Context to Applications, then follow the [install guide](./docs/user/install.md) to connect your AI account.
 
