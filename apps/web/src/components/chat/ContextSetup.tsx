@@ -57,6 +57,7 @@ import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/sess
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { HowItWorksStep, ProactivityStep } from "../onboarding/ContextIntro";
 import { CodeForm, useWelcomeSetup, type WelcomeSetup } from "../onboarding/WelcomeAgentSetup";
 import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
@@ -106,6 +107,8 @@ const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const SETUP_STEPS = [
   { id: "sign_in", Screen: SignInStep },
   { id: "apps", Screen: AppsStep },
+  { id: "how_it_works", Screen: HowItWorksStep },
+  { id: "proactivity", Screen: ProactivityStep },
 ] as const satisfies ReadonlyArray<{ id: string; Screen: ComponentType<SetupStepProps> }>;
 
 type SetupStep = (typeof SETUP_STEPS)[number]["id"];
