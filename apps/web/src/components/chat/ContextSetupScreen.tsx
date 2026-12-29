@@ -18,7 +18,6 @@ export interface SetupStepProps {
   refused: boolean;
   check: ConnectorCheck;
   onPick: (instanceId: ProviderInstanceId | null) => void;
-  onSignIn: () => void;
   /** Left out on the first step. */
   onBack: (() => void) | undefined;
   /** To the next step, whether this one was done or skipped. */

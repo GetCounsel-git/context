@@ -248,6 +248,10 @@ const learningAttempt = (messageId: string): number | null => {
   return Number.isInteger(attempt) ? attempt : null;
 };
 
+/** Whether learning has already been started at least once on the main chat. */
+export const hasLearningAttempt = (runs: ReadonlyArray<OrchestrationV2Run>) =>
+  runs.some((run) => learningAttempt(run.userMessageId) !== null);
+
 const wasStopped = (status: string) =>
   status === "interrupted" || status === "cancelled" || status === "rolled_back";
 
