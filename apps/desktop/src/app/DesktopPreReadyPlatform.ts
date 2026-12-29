@@ -87,6 +87,19 @@ export const make = Effect.gen(function* () {
   const linuxDesktopEntryConfig = yield* LinuxDesktopEntryConfig;
   return yield* Effect.sync((): DesktopPreReadyElectronOptions["Service"] => {
     Electron.app.on("child-process-gone", keepAliveAfterLastGpuFallback);
+    if (
+      platform === "darwin" &&
+      !Electron.app.commandLine.hasSwitch("use-mock-keychain") &&
+      DesktopEarlyElectronStartup.shouldUseMockKeychainOnMac({
+        env: process.env,
+        isPackaged: Electron.app.isPackaged,
+        appPath: Electron.app.getAppPath(),
+        joinPath: NodePath.posix.join,
+        readFileString: (path) => NodeFS.readFileSync(path, "utf8"),
+      })
+    ) {
+      Electron.app.commandLine.appendSwitch("use-mock-keychain");
+    }
     const linuxPasswordStoreCommandLine =
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")
