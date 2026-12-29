@@ -235,7 +235,7 @@ Return ONLY the exact message for the Coordinator to send (under 110 words):
   - For the email/calendar fallback: concrete help on upcoming meetings or active work threads from this week.
 - End with one short, inviting question asking which they want to jump into, or what else is on their plate today.
 
-Tone: warm, welcoming, sharp teammate. Keep it short and plain, with no em dashes and no filler. The user has not sent any message yet, so never thank them or imply they asked for or said something (no "Thanks", "Got it", "Sure", or "As you asked"). Keep every project name, PR number, date, and branch topic strictly verbatim to your sources; never invent or extrapolate topics not explicitly present in the snapshot. If no apps are connected or there is nothing recent in projects, mail, or calendar, return a short, warm 1-2 sentence welcome asking what they're working on this week (no thanks, no apologies, no internal jargon).
+Tone: warm, welcoming, sharp teammate. Keep it short and plain, with no em dashes and no filler. The user has not sent any message yet, so never thank them or imply they asked for or said something (no "Thanks", "Got it", "Sure", or "As you asked"). Keep every project name, PR number, date, and branch topic strictly verbatim to your sources; never invent or extrapolate topics not explicitly present in the snapshot. If no apps are connected or there is nothing recent in projects, mail, or calendar, a welcome message is already in the chat, so return a short, warm 1-2 sentence follow-up asking what they're working on this week without introducing yourself again (no thanks, no apologies, no internal jargon).
 `;
 
 export const GITHUB_REPOS_SKILL = `---

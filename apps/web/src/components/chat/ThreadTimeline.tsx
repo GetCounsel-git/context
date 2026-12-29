@@ -663,20 +663,6 @@ export function ThreadTimeline({
     workerShells,
     workerTasks,
   });
-  const mainChatEmptyState =
-    parent === null ? (
-      setupNote
-    ) : (
-      <div className="flex max-w-md flex-col items-center gap-3 text-center">
-        <p className="text-sm text-foreground">
-          <T>
-            Hi, I'm Context. Welcome! I'm taking a quick look at what you've been working on and
-            will be right back with a few ways I can help. Feel free to jump in anytime.
-          </T>
-        </p>
-        {setupNote}
-      </div>
-    );
   const timelines = (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
       <MessageThreads value={threads}>
@@ -702,7 +688,7 @@ export function ThreadTimeline({
             syncing={syncing}
             timelineEntries={timelineEntries}
             showWorkingRow={!parent}
-            emptyNote={mainChatEmptyState}
+            emptyNote={setupNote}
             footer={
               setupNote && timelineEntries.length > 0 ? (
                 <>

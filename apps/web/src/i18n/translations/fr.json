@@ -4420,7 +4420,6 @@
   "569646fa8c570d95": "empilé scindé côte à côte unifié vue en ligne",
   "5698a24295f0b108": [{ "t": "RedactedLogin", "i": 1 }, " ", { "t": "span", "i": 2, "c": ["ne peut pas être utilisé : ", { "i": 3, "v": "v" }] }],
   "56a3cb02e961194c": "Aucun sous-agent pour le moment",
-  "c89ed6b6987517f0": "Bonjour, je suis Context. Bienvenue ! Je jette un coup d'œil rapide à ce sur quoi vous travaillez et je reviens tout de suite avec quelques façons de vous aider. N'hésitez pas à intervenir à tout moment.",
   "56aab9a5adf8bd92": "Impossible de charger les demandes de machines :",
   "56b08973f1be2a25": "Commentaires envoyés à OpenAI",
   "56bee13ecd65205d": "Stocké de façon sécurisée, jamais montré à l’agent",

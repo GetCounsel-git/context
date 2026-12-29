@@ -4223,7 +4223,6 @@
   "569646fa8c570d95": "stacked split side by side unified inline view",
   "5698a24295f0b108": [{ "t": "RedactedLogin", "i": 1 }, " ", { "t": "span", "i": 2, "c": ["can't be used: ", { "i": 3, "v": "v" }] }],
   "56a3cb02e961194c": "No subagents yet",
-  "c89ed6b6987517f0": "Hi, I'm Context. Welcome! I'm taking a quick look at what you've been working on and will be right back with a few ways I can help. Feel free to jump in anytime.",
   "56aab9a5adf8bd92": "Could not load machine requests:",
   "56b08973f1be2a25": "Feedback sent to OpenAI",
   "56bee13ecd65205d": "Stored securely, never shown to the agent",

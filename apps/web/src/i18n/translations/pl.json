@@ -4678,7 +4678,6 @@
   "569646fa8c570d95": "pionowo podziel obok siebie ujednolicony w linii widok",
   "5698a24295f0b108": [{ "t": "RedactedLogin", "i": 1 }, " ", { "t": "span", "i": 2, "c": ["nie może być użyty: ", { "i": 3, "v": "v" }] }],
   "56a3cb02e961194c": "Brak subagentów",
-  "c89ed6b6987517f0": "Cześć, jestem Context. Witaj! Rzucę szybko okiem na to, nad czym ostatnio pracujesz, i zaraz wrócę z kilkoma pomysłami, jak mogę Ci pomóc. Śmiało pisz w dowolnym momencie.",
   "56aab9a5adf8bd92": "Nie udało się wczytać żądań komputerów:",
   "56b08973f1be2a25": "Opinia wysłana do OpenAI",
   "56bee13ecd65205d": "Przechowywane bezpiecznie, nigdy niewidoczne dla agenta",

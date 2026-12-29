@@ -4385,7 +4385,6 @@
   "569646fa8c570d95": "apilado dividido en paralelo unificado en línea vista",
   "5698a24295f0b108": [{ "t": "RedactedLogin", "i": 1 }, " ", { "t": "span", "i": 2, "c": ["no se puede usar: ", { "i": 3, "v": "v" }] }],
   "56a3cb02e961194c": "Aún no hay subagentes",
-  "c89ed6b6987517f0": "Hola, soy Context. ¡Te doy la bienvenida! Voy a echar un vistazo rápido a lo que has estado haciendo y vuelvo enseguida con algunas formas en las que puedo ayudarte. Puedes escribirme cuando quieras.",
   "56aab9a5adf8bd92": "No se pudieron cargar las solicitudes de equipos:",
   "56b08973f1be2a25": "Comentarios enviados a OpenAI",
   "56bee13ecd65205d": "Guardado de forma segura, nunca se muestra al agente",
