@@ -169,7 +169,7 @@ export function HowItWorksStep({ onBack, onNext }: IntroStepProps) {
           <path
             d="M7 80C26 80 18 133 37 133"
             pathLength={1}
-            strokeDasharray={1}
+            strokeDasharray="1 2"
             data-intro="hand-over"
           />
           {/* The finished work on its way back. */}

@@ -86,7 +86,8 @@
 }
 @keyframes context-intro-draw {
   from {
-    stroke-dashoffset: 1;
+    /* Past its end, or the round cap shows before the line does. */
+    stroke-dashoffset: 1.1;
   }
 }
 @keyframes context-intro-work {
