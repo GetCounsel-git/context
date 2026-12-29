@@ -65,7 +65,7 @@
   opacity: 0;
 }
 [data-intro="bring-back"] {
-  offset-path: path("M38 160C18 160 26 96 6 96");
+  offset-path: path("M37 133C18 133 26 80 7 80");
 }
 
 @keyframes context-intro-in {

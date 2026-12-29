@@ -53,6 +53,7 @@ function ContextMark() {
   );
 }
 
+/** A message, wordless unless what it says matters to the drawing. */
 function Bubble({
   from,
   intro,
@@ -64,40 +65,40 @@ function Bubble({
   children: ReactNode;
 }) {
   return (
-    <p
+    <div
       data-intro={intro}
       className={cn(
-        "w-fit rounded-2xl px-3 py-1.5 text-xs text-pretty",
+        "flex min-h-7 w-fit max-w-full flex-col justify-center gap-1.5 rounded-2xl px-3 py-1.5 text-xs",
         from === "user" ? "self-end bg-sent-message text-sent-message-foreground" : AGENT_FILL,
       )}
     >
       {children}
-    </p>
+    </div>
   );
+}
+
+/** A line of a message, without its words. */
+function Line({ className }: { className: string }) {
+  return <span className={cn("h-1.5 max-w-full rounded-full bg-current/25", className)} />;
 }
 
 function Worker({
   icon: WorkerIcon,
   name,
   intro,
-  status = <CheckIcon className="size-3.5" />,
-  children,
+  status = <CheckIcon className="size-4" />,
 }: {
   icon: Icon;
   /** A product's name, which is the same in every language. */
   name: string;
   intro?: string;
   status?: ReactNode;
-  children: ReactNode;
 }) {
   return (
     <div data-intro={intro} className="flex items-center gap-2.5">
-      <WorkerIcon className="size-4.5 shrink-0" />
-      <span className="min-w-0 flex-1 text-xs leading-4">
-        <span className="block truncate font-medium">{children}</span>
-        <span className="block truncate text-muted-foreground">{name}</span>
-      </span>
-      <span className="grid size-3.5 shrink-0 text-muted-foreground *:col-start-1 *:row-start-1">
+      <WorkerIcon className="size-5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+      <span className="grid size-4 shrink-0 text-muted-foreground *:col-start-1 *:row-start-1">
         {status}
       </span>
     </div>
@@ -123,33 +124,30 @@ export function HowItWorksStep({ onBack, onNext }: IntroStepProps) {
   return (
     <IntroScreen
       title={gt`How I work`}
-      line={<T>You talk to me, your main assistant. Workers do the work.</T>}
+      line={<T>You talk to me, your main assistant. I hand tasks to workers.</T>}
       onBack={onBack}
       onNext={onNext}
     >
       <div
         aria-hidden
-        className="mb-6 grid h-48 grid-cols-[minmax(0,1fr)_1.75rem_2.75rem_10rem] select-none"
+        className="mb-6 grid h-40 grid-cols-[minmax(0,1fr)_1.75rem_2.75rem_9rem] select-none"
       >
         {/* The chat goes on above what fits here. */}
         <div className="flex flex-col justify-end gap-1.5 overflow-hidden mask-t-from-55% pe-4">
-          <Bubble from="user">
-            <T>Summarize my inbox.</T>
-          </Bubble>
           <Bubble from="context">
-            <T>Four emails need a reply.</T>
+            <Line className="w-20" />
           </Bubble>
           <Bubble from="user">
-            <T>What's on Monday's agenda?</T>
+            <Line className="w-28" />
           </Bubble>
           <Bubble from="context">
-            <T>Three meetings. Notes are ready.</T>
+            <Line className="w-36" />
           </Bubble>
           <Bubble from="user" intro="ask">
-            <T>Compare quotes using ChatGPT.</T>
+            <T>Use ChatGPT for this.</T>
           </Bubble>
           <Bubble from="context" intro="answer">
-            <T>Done. The second is cheapest.</T>
+            <Line className="w-24" />
           </Bubble>
         </div>
         <div className="relative self-center">
@@ -159,38 +157,38 @@ export function HowItWorksStep({ onBack, onNext }: IntroStepProps) {
           />
           <ContextMark />
         </div>
-        <svg viewBox="0 0 44 192" fill="none" className="h-48 w-11 stroke-foreground/25">
-          <path d="M6 96C26 96 18 32 38 32" />
-          <path d="M6 96H38" />
+        <svg
+          viewBox="0 0 44 160"
+          fill="none"
+          strokeWidth="2"
+          strokeLinecap="round"
+          className="h-40 w-11 stroke-foreground/30"
+        >
+          <path d="M7 80C26 80 18 27 37 27" />
+          <path d="M7 80H37" />
           <path
-            d="M6 96C26 96 18 160 38 160"
+            d="M7 80C26 80 18 133 37 133"
             pathLength={1}
             strokeDasharray={1}
             data-intro="hand-over"
           />
           {/* The finished work on its way back. */}
-          <circle r="2.5" stroke="none" data-intro="bring-back" className="fill-foreground" />
+          <circle r="3.5" stroke="none" data-intro="bring-back" className="fill-foreground" />
         </svg>
         <div className="grid grid-cols-1 grid-rows-3">
-          <Worker icon={AntigravityIcon} name="Antigravity">
-            <T>Inbox summary</T>
-          </Worker>
-          <Worker icon={ClaudeAI} name="Claude">
-            <T>Meeting notes</T>
-          </Worker>
+          <Worker icon={AntigravityIcon} name="Antigravity" />
+          <Worker icon={ClaudeAI} name="Claude" />
           <Worker
             icon={OpenAI}
             name="ChatGPT"
             intro="worker"
             status={
               <>
-                <LoaderCircleIcon data-intro="working" className="size-3.5" />
-                <CheckIcon data-intro="worked" className="size-3.5" />
+                <LoaderCircleIcon data-intro="working" className="size-4" />
+                <CheckIcon data-intro="worked" className="size-4" />
               </>
             }
-          >
-            <T>Quote comparison</T>
-          </Worker>
+          />
         </div>
       </div>
       <Captions>
@@ -241,15 +239,17 @@ export function ProactivityStep({ onBack, onNext }: IntroStepProps) {
       onBack={onBack}
       onNext={onNext}
     >
-      <div aria-hidden className="relative mb-3 grid h-28 grid-cols-2 gap-x-8 select-none">
-        <div className="absolute inset-x-0 bottom-2.5 h-px overflow-hidden bg-border">
+      <div aria-hidden className="relative mb-3 grid h-20 grid-cols-2 gap-x-8 select-none">
+        <div className="absolute inset-x-0 bottom-2.25 h-0.5 overflow-hidden bg-border">
           <div data-intro="time" className="h-full bg-foreground/40" />
         </div>
         <Moment icon={SunriseIcon} intro="morning">
-          <T>Acme hasn't signed yet. Shall I draft a reminder?</T>
+          <Line className="w-36" />
+          <Line className="w-24" />
         </Moment>
         <Moment icon={CalendarClockIcon} intro="scheduled">
-          <T>Here's your Friday summary.</T>
+          <Line className="w-32" />
+          <Line className="w-20" />
         </Moment>
       </div>
       <Captions>
