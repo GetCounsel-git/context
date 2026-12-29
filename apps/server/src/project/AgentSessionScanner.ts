@@ -1126,24 +1126,38 @@ export const make = Effect.gen(function* () {
   const foldWorktreeCase = isWindows;
   const hostEnvironment = yield* HostProcess.Environment;
   const homeDir = yield* HostProcess.HomeDirectory;
-  // `/private/tmp` is what macOS reports for sessions started in `/tmp`.
+  const rawTmpDir = NodeOS.tmpdir();
+  const realTmpDir = yield* realPathOf(rawTmpDir);
+  // `/private/tmp` is what macOS reports for sessions started in `/tmp`, and `/private/var/folders`
+  // is the real path behind `os.tmpdir()`. Exclude descendants too so temporary test/scratch folders
+  // never show up as real user projects.
   const excludedProjectRoots = new Set(
-    [homeDir, NodeOS.tmpdir(), "/tmp", "/private/tmp"].map((directory) =>
+    [homeDir, rawTmpDir, realTmpDir, "/tmp", "/private/tmp"].map((directory) =>
       normalizeProjectPathForComparison(path.resolve(directory)),
     ),
   );
   const excludedProjectAncestors = [
     path.join(homeDir, "Downloads"),
     path.join(homeDir, "Documents", "Codex"),
+    path.join(homeDir, ".context"),
+    path.join(homeDir, ".cache"),
+    rawTmpDir,
+    realTmpDir,
+    "/tmp",
+    "/private/tmp",
   ];
 
-  const isScratchPath = (candidatePath: string) =>
-    excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
-    excludedProjectAncestors.some((ancestor) =>
-      normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
-        normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
-      ),
+  const isScratchPath = (candidatePath: string) => {
+    const normalized = normalizeForWorktreeMatch(candidatePath, foldWorktreeCase);
+    return (
+      excludedProjectRoots.has(normalizeProjectPathForComparison(candidatePath)) ||
+      excludedProjectAncestors.some((ancestor) =>
+        normalized.startsWith(normalizeForWorktreeMatch(ancestor, foldWorktreeCase)),
+      ) ||
+      normalized.includes("/.t3/workspaces/") ||
+      normalized.includes("/.context/workspaces/")
     );
+  };
   const isT3OwnedPath = (candidatePath: string, t3Dirs = configuredT3Dirs) =>
     normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
       normalizeForWorktreeMatch(t3Dirs.baseDir, foldWorktreeCase),

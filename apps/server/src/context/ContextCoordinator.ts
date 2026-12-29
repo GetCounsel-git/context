@@ -81,6 +81,8 @@ const pickInitialCoordinatorModelSelection = (
   if (requested !== undefined) return requested;
   const isEnabled = (instanceId: ProviderInstanceId) =>
     resolveProjectProviderInstanceEnabled(settings, project.id, instanceId);
+  const chosen = settings.coordinatorModelSelection;
+  if (chosen !== null && isEnabled(chosen.instanceId)) return chosen;
   if (preferred !== null && isEnabled(preferred.instanceId)) {
     return preferred;
   }

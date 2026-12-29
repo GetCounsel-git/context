@@ -1708,6 +1708,32 @@ const make = Effect.gen(function* () {
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
 
+  /**
+   * What a child of this thread runs on unless its target says otherwise. The chosen worker model
+   * falls back like the main chat does while its provider is out of usage.
+   */
+  const childBaseSelection = Effect.fn("OrchestratorMcpService.childBaseSelection")(
+    function* (thread: {
+      readonly id: ThreadId;
+      readonly projectId: ProjectId;
+      readonly modelSelection: ModelSelection;
+    }) {
+      if (!CONTEXT_MODE || thread.id !== CONTEXT_COORDINATOR_THREAD_ID) {
+        return thread.modelSelection;
+      }
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const chosen = settings.workerModelSelection;
+      if (chosen === null) return thread.modelSelection;
+      if (contextUsageFallback === undefined) return chosen;
+      const { selection } = yield* contextUsageFallback.resolveForSchedule(chosen, {
+        projectId: thread.projectId,
+      });
+      return selection ?? chosen;
+    },
+  );
+
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
       ? Effect.void
@@ -3674,7 +3700,7 @@ const make = Effect.gen(function* () {
               );
           })()
         : providers;
-      const inherited = parent?.thread.modelSelection;
+      const inherited = parent === undefined ? undefined : yield* childBaseSelection(parent.thread);
       const reportedInheritedInstanceId =
         CONTEXT_MODE && inherited && isClaudePoolInstanceId(inherited.instanceId)
           ? CLAUDE_PRIMARY_INSTANCE_ID
@@ -3812,7 +3838,12 @@ const make = Effect.gen(function* () {
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
-        parent,
+        parent: {
+          thread: {
+            ...parent.thread,
+            modelSelection: yield* childBaseSelection(parent.thread),
+          },
+        },
         target: input.target,
         providers,
         cwd: yield* parentWorkspaceCwd(parent),
