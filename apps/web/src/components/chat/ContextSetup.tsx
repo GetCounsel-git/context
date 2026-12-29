@@ -17,7 +17,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { managedInstanceLocks } from "@t3tools/client-runtime/provider-instance-settings";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
@@ -34,10 +34,12 @@ import {
   type ReactNode,
 } from "react";
 
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
+import {
+  readEnvironmentSettings,
+  usePersistEnvironmentProviderInstanceMutation,
+} from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import {
   agentSetupSteps,
@@ -57,6 +59,7 @@ import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/sess
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { DefaultModelsStep } from "../onboarding/ContextDefaultModels";
 import { HowItWorksStep, ProactivityStep } from "../onboarding/ContextIntro";
 import { CodeForm, useWelcomeSetup, type WelcomeSetup } from "../onboarding/WelcomeAgentSetup";
 import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
@@ -79,7 +82,6 @@ import {
   appStatus,
   connectedApps,
   type ContextConnectApp,
-  coordinatorModelSelection,
   deriveLearningStatus,
   hasLearningAttempt,
   isMailMissing,
@@ -89,10 +91,12 @@ import {
   mainChatOption,
   mainChatSignIn,
   offeredApps,
+  presetModelSelection,
   setupApp,
   type SetupProvider,
   setupProviders,
 } from "./contextConnect.logic";
+import { releaseMainChatPick, useSaveContextModels } from "./contextModels";
 import { SetupScreen, type SetupStepProps } from "./ContextSetupScreen";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
@@ -102,12 +106,13 @@ const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
 /**
  * Setup's steps, in order. A step's id is saved while setup is on it.
- * Order: providers → apps → [how it works] → [default models] → [proactivity] → done.
+ * Order: providers → apps → how_it_works → default_models → proactivity → done.
  */
 const SETUP_STEPS = [
   { id: "sign_in", Screen: SignInStep },
   { id: "apps", Screen: AppsStep },
   { id: "how_it_works", Screen: HowItWorksStep },
+  { id: "default_models", Screen: DefaultModelsStep },
   { id: "proactivity", Screen: ProactivityStep },
 ] as const satisfies ReadonlyArray<{ id: string; Screen: ComponentType<SetupStepProps> }>;
 
@@ -896,19 +901,18 @@ function useMoveMainChat(mainChat: ScopedThreadRef) {
     label: "switch the main chat's provider",
     ...QUIET,
   });
+  const saveModels = useSaveContextModels();
   return async (target: ServerProvider) => {
-    const modelSelection = coordinatorModelSelection(target);
+    const modelSelection = presetModelSelection(target, CONTEXT_COORDINATOR_MODELS);
     if (modelSelection === null) return false;
     const { environmentId, threadId } = mainChat;
     const result = await setModelSelection({ environmentId, input: { threadId, modelSelection } });
     if (result._tag !== "Success") return false;
-    // A model picked in the input would win over this one.
-    const store = useComposerDraftStore.getState();
-    const draft = store.draftsByThreadKey[scopedThreadKey(mainChat)];
-    const pick = draft?.activeProvider
-      ? draft.modelSelectionByProvider[draft.activeProvider]
-      : undefined;
-    if (pick !== undefined) store.releaseModelSelection(mainChat, pick);
+    // A saved choice would move the chat back.
+    if (readEnvironmentSettings(environmentId).coordinatorModelSelection !== null) {
+      return saveModels(environmentId, { coordinatorModelSelection: modelSelection });
+    }
+    releaseMainChatPick(environmentId);
     return true;
   };
 }

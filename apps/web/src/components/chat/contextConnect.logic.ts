@@ -28,7 +28,10 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { CONTEXT_SETUP_APPS } from "@t3tools/shared/contextConnectorPages";
-import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
+import {
+  CONTEXT_COORDINATOR_MODELS,
+  CONTEXT_WORKER_MODELS,
+} from "@t3tools/shared/contextCoordinatorModels";
 import { desktopMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 
@@ -130,17 +133,19 @@ export function mainChatSignIn(
   return isProviderCheckPending(provider) ? "checking" : "needed";
 }
 
-/** The model the main chat runs on with this provider, or null if it has none to offer. */
-export function coordinatorModelSelection({
-  instanceId,
-  driver,
-  models,
-}: ServerProvider): ModelSelection | null {
+/**
+ * The model from `presets` for this provider, or its own default when the account doesn't have that
+ * one. Null if it has none to offer.
+ */
+export function presetModelSelection(
+  { instanceId, driver, models }: ServerProvider,
+  presets: ReadonlyArray<ModelSelection>,
+): ModelSelection | null {
   const current = models.filter((model) => model.isLegacy !== true);
   const catalog = current.length > 0 ? current : models;
   // The default account of each of these goes by the name of its provider.
   const defaultId: string = driver;
-  const preset = CONTEXT_COORDINATOR_MODELS.find((entry) => entry.instanceId === defaultId);
+  const preset = presets.find((entry) => entry.instanceId === defaultId);
   const entry =
     catalog.find((model) => model.slug === preset?.model) ??
     catalog.find((model) => model.isDefault) ??
@@ -148,6 +153,25 @@ export function coordinatorModelSelection({
   const model = entry?.slug ?? preset?.model ?? DEFAULT_MODEL_BY_PROVIDER[driver];
   if (model === undefined) return null;
   return model === preset?.model ? { ...preset, instanceId } : { instanceId, model };
+}
+
+export interface ContextModelRecommendation {
+  readonly option: SetupProvider;
+  readonly coordinator: ModelSelection;
+  readonly worker: ModelSelection;
+}
+
+/** What to run on, from the first signed-in provider: Claude, then ChatGPT, then Antigravity. */
+export function recommendContextModels(
+  options: ReadonlyArray<SetupProvider>,
+): ContextModelRecommendation | null {
+  for (const option of options) {
+    if (!isProviderUsable(option.provider)) continue;
+    const coordinator = presetModelSelection(option.provider, CONTEXT_COORDINATOR_MODELS);
+    const worker = presetModelSelection(option.provider, CONTEXT_WORKER_MODELS);
+    if (coordinator !== null && worker !== null) return { option, coordinator, worker };
+  }
+  return null;
 }
 
 export type ContextConnectApp =

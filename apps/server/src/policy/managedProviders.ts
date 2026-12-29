@@ -428,6 +428,12 @@ export function makeManagedProviders(
       )
         ? settings.speechPostProcessingModelSelection
         : null,
+      coordinatorModelSelection: allowedSelection(settings, settings.coordinatorModelSelection)
+        ? settings.coordinatorModelSelection
+        : null,
+      workerModelSelection: allowedSelection(settings, settings.workerModelSelection)
+        ? settings.workerModelSelection
+        : null,
     };
     cache.set(settings, result);
     return result;
