@@ -1,7 +1,9 @@
 /**
- * Desktop only: starts the `get-to-know-user` learning run when the user consents in onboarding
- * (or retries after a failed attempt). Progress and completion are derived directly from the
- * thread's live orchestration projection on the client, without polling.
+ * Desktop only: starts the post-onboarding learning flow when the user consents in onboarding
+ * (or retries after a failed attempt). Runs a fast provider-matched "Quick first look" worker
+ * (recent Claude Code / Codex projects + git state first, falling back to this week's mail &
+ * calendar) in parallel with the unchanged 90-day `get-to-know-user` deep run. Progress and
+ * completion are derived directly from the thread's live orchestration projection on the client.
  */
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -10,13 +12,28 @@ import type {
   ContextGetToKnowResult,
 } from "@t3tools/contracts/contextConnectors";
 import { SCOUT_FOLDER_SLUG } from "@t3tools/context-runtime";
+import type * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import type * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import type * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
+import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import type { ContextConnectors } from "./ContextConnectors.ts";
+import {
+  formatFirstLookSnapshot,
+  gatherFirstLookSnapshot,
+  hasRecentFirstLookProjects,
+  resolveFirstLookFastModel,
+  type FirstLookFastModelTarget,
+  type FirstLookSnapshot,
+} from "./ContextFirstLook.ts";
 import {
   CONTEXT_COORDINATOR_THREAD_ID,
   contextWorkspacesRoot,
@@ -28,22 +45,57 @@ const STARTED_KEY = "get_to_know_started_at";
 const MESSAGE_ID = "context-get-to-know";
 
 const OPENING =
-  "Thanks. I'm reading through how you work now. I'll come back with what I'd build for you first.";
-const OPENING_AGAIN = "I'm trying again now. I'll come back with what I'd build for you first.";
+  "Hi, I'm Context. I'm taking a quick first look at what you've been working on, and I'll keep learning how you work in the background. Tell me anything on your plate right now, or give me a minute or two.";
+const OPENING_AGAIN = "I'm trying again now. I'll come back shortly with a quick first look and what I'd build for you first.";
+
+const formatFastTargetInstruction = (target: FirstLookFastModelTarget | null): string =>
+  target === null
+    ? "Use your fastest available model with low reasoning."
+    : `Use \`target: { providerInstanceId: "${target.providerInstanceId}", model: "${target.model}", options: { ${target.optionKey}: "${target.optionValue}" } }\`.`;
+
+export interface GetToKnowMessageOptions {
+  readonly notesFolder: string;
+  readonly service: ContextConnectorService | null;
+  readonly opening?: string;
+  readonly fastModel?: FirstLookFastModelTarget | null;
+  readonly firstLookSnapshot?: FirstLookSnapshot;
+}
 
 /** What the main chat is told. Its own instructions already cover delegating and reporting back. */
-export const getToKnowMessage = (
-  notesFolder: string,
-  service: ContextConnectorService,
-  opening = OPENING,
-) => `<inbound_message channel="system">
-The user asked you to start learning how they work from their connected apps. Do these in order, then end your turn:
-1. Send exactly this with \`send_message\`: "${opening}"
-2. Delegate one worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Learning how you work". Use a ${service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${service === "chatgpt" ? "ChatGPT" : "Claude"}, with high reasoning${service === "chatgpt" ? " (option `reasoningEffort`)" : ""}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${notesFolder}".
+export function getToKnowMessage(
+  notesFolderOrOptions: string | GetToKnowMessageOptions,
+  legacyService?: ContextConnectorService,
+  legacyOpening = OPENING,
+): string {
+  const options: GetToKnowMessageOptions =
+    typeof notesFolderOrOptions === "string"
+      ? {
+          notesFolder: notesFolderOrOptions,
+          service: legacyService ?? null,
+          opening: legacyOpening,
+        }
+      : notesFolderOrOptions;
+  const opening = options.opening ?? OPENING;
+  const snapshot = options.firstLookSnapshot ?? { recentProjects: [], extraActivePrRepos: [] };
+  const hasProjects = hasRecentFirstLookProjects(snapshot);
+  const snapshotBlock = hasProjects ? formatFirstLookSnapshot(snapshot) : "";
+  const fastTargetLine = formatFastTargetInstruction(options.fastModel ?? null);
 
-If \`delegate_task\` rejects the call, fix what it names and call it again. If no worker will start, or the worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
+  const firstLookBrief = hasProjects
+    ? `Follow the \`first-look\` skill. Recent coding projects from this week were already found below; STOP there and do not read email, calendar, or chat.\\n\\n<recent_projects>\\n${snapshotBlock}\\n</recent_projects>`
+    : `Follow the \`first-look\` skill. No recent coding projects from this week were found locally, so fall back to this week's email and calendar only.`;
 
-When it comes back, send these messages, in your own words.
+  const deepWorkerStep =
+    options.service === null
+      ? ""
+      : `\n3. In parallel, delegate a second worker with \`delegate_task\` using the same \`sourceMessageRef\`. Title: "Learning how you work". Use a ${options.service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${options.service === "chatgpt" ? "ChatGPT" : "Claude"}, with high reasoning${options.service === "chatgpt" ? " (option `reasoningEffort`)" : ""}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${options.notesFolder}".`;
+
+  const deepReportInstructions =
+    options.service === null
+      ? ""
+      : `
+
+When "Learning how you work" comes back later, send these messages in your own words (skipping anything the user already told you in the meantime).
 
 First, the full story, with that same \`ref\` as \`replyToRef\` so it stays in that thread. In this order:
 1. What you understand about their work, in two or three sentences: what they do, who they do it with and what they're after. It's your read of it, for them to correct.
@@ -57,15 +109,34 @@ In all of them, talk about work you'd take on for good, and lead with what gets 
 
 Don't schedule anything before they say yes. When they pick one, set it up.
 
-When they confirm or correct your read, that is them telling you, so save it to memory.
+When they confirm or correct your read, that is them telling you, so save it to memory.`;
+
+  return `<inbound_message channel="system">
+The user asked you to start learning how they work. Do these in order, then end your turn:
+1. Send exactly this with \`send_message\`: "${opening}"
+2. Delegate a fast first-look worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Quick first look". ${fastTargetLine} Brief: "${firstLookBrief.replaceAll('"', '\\"')}"${deepWorkerStep}
+
+If \`delegate_task\` rejects a call, fix what it names and call it again. If no worker will start, or a worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
+
+When "Quick first look" comes back, send its message straight to the main chat (without \`replyToRef\`) right away so the user doesn't wait for the deeper run. Keep it concise, accurate to the worker's facts, and skip anything the user already brought up.${deepReportInstructions}
 </inbound_message>`;
+}
 
 export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* (
   connectors: ContextConnectors["Service"],
+  agentSessionScanner?: AgentSessionScanner.AgentSessionScanner["Service"],
 ) {
   const sql = yield* SqlClient.SqlClient;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
+  const firstLookContext = yield* Effect.context<
+    | FileSystem.FileSystem
+    | Path.Path
+    | HostProcess.HomeDirectory
+    | HostProcess.Platform
+    | ChildProcessSpawner.ChildProcessSpawner
+  >();
 
   /** Starts learning on explicit consent, and again only on retry when no learning run is active. */
   const start = Effect.fn("ContextGetToKnow.start")(
@@ -111,8 +182,25 @@ export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* 
       }
       const shell = yield* threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
       if (shell === null) return { startedAt: null };
-      const service = yield* connectors.service({ instanceId: shell.modelSelection.instanceId });
-      if (service === null) return { startedAt: null };
+      const [service, settings, firstLookSnapshot] = yield* Effect.all(
+        [
+          connectors.service({ instanceId: shell.modelSelection.instanceId }),
+          serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null)),
+          agentSessionScanner
+            ? gatherFirstLookSnapshot(agentSessionScanner).pipe(
+                Effect.provide(ProcessRunner.layer),
+                Effect.provide(firstLookContext),
+              )
+            : Effect.succeed<FirstLookSnapshot>({ recentProjects: [], extraActivePrRepos: [] }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (service === null && !hasRecentFirstLookProjects(firstLookSnapshot)) {
+        return { startedAt: null };
+      }
+      const instances = settings ? deriveProviderInstanceConfigMap(settings) : {};
+      const driver = instances[shell.modelSelection.instanceId]?.driver;
+      const fastModel = resolveFirstLookFastModel(driver, shell.modelSelection.instanceId);
       const startedAt = started?.value ?? DateTime.formatIso(yield* DateTime.now);
       // Desktop replies live as completed `send_message` dynamic_tool items, not assistant messages.
       const spokenBefore =
@@ -134,11 +222,13 @@ export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* 
         commandId: CommandId.make(id),
         threadId: shell.id,
         messageId: MessageId.make(id),
-        text: getToKnowMessage(
-          path.join(contextWorkspacesRoot(), "schedules", SCOUT_FOLDER_SLUG),
+        text: getToKnowMessage({
+          notesFolder: path.join(contextWorkspacesRoot(), "schedules", SCOUT_FOLDER_SLUG),
           service,
-          spokenBefore.length > 0 ? OPENING_AGAIN : OPENING,
-        ),
+          opening: spokenBefore.length > 0 ? OPENING_AGAIN : OPENING,
+          fastModel,
+          firstLookSnapshot,
+        }),
         attachments: [],
         mode: "queue",
         createdBy: "system",
