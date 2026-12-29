@@ -1072,6 +1072,7 @@ export function ContextSetup({
                 ...(instanceId === null ? {} : { picked: instanceId }),
               }));
             }}
+            onSignIn={() => setProgress(({ detour: _, ...now }) => ({ ...now, at: "sign_in" }))}
             onBack={step === FIRST_STEP ? undefined : go(-1)}
             onNext={go(1)}
           />
