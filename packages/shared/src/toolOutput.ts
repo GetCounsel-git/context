@@ -308,20 +308,36 @@ export function htmlRenderFromToolItem(item: {
   return output?.isError ? undefined : output?.htmlRender;
 }
 
+const DESKTOP_SEND_MESSAGE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "mcp__context_messaging__send_message",
+  "context_messaging.send_message",
+  "send_message",
+  // Antigravity ACP raw titles/names stored before runtimeModel normalized them.
+  "mcp_context_messaging_send_message",
+  "Run mcp_context_messaging_send_message",
+  "Running mcp_context_messaging_send_message",
+  "Run mcp_context_messaging_send_message?",
+  "Running mcp_context_messaging_send_message?",
+]);
+
+const DESKTOP_REACTION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "mcp__context_messaging__react",
+  "context_messaging.react",
+  "react",
+  // Antigravity ACP raw titles/names stored before runtimeModel normalized them.
+  "mcp_context_messaging_react",
+  "Run mcp_context_messaging_react",
+  "Running mcp_context_messaging_react",
+  "Run mcp_context_messaging_react?",
+  "Running mcp_context_messaging_react?",
+]);
+
 export function isDesktopSendMessage(name: string | null | undefined) {
-  return (
-    name === "mcp__context_messaging__send_message" ||
-    name === "context_messaging.send_message" ||
-    name === "send_message"
-  );
+  return typeof name === "string" && DESKTOP_SEND_MESSAGE_TOOL_NAMES.has(name);
 }
 
-export function isDesktopReaction(name: string | null) {
-  return (
-    name === "mcp__context_messaging__react" ||
-    name === "context_messaging.react" ||
-    name === "react"
-  );
+export function isDesktopReaction(name: string | null | undefined) {
+  return typeof name === "string" && DESKTOP_REACTION_TOOL_NAMES.has(name);
 }
 
 export function desktopReaction(item: {
