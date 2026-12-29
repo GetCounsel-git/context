@@ -4361,7 +4361,6 @@
   "518ab3d00c796a64": "Результат поиска",
   "518bcedca1107e81": "Закрепить проект",
   "51922e4821d3a5fd": ["Запуск MCP-серверов ", ["provider"]],
-  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [
     ["status", "select", { "completed": "Список MCP-серверов получен", "declined": "Отклонено: список MCP-серверов", "failed": "Не удалось получить список MCP-серверов", "inProgress": "Получение списка MCP-серверов", "other": "Получение списка MCP-серверов", "stopped": "Остановлено: список MCP-серверов" }]
   ],

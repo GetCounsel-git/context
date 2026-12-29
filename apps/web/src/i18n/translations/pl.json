@@ -4392,7 +4392,6 @@
   "518ab3d00c796a64": "Wynik wyszukiwania",
   "518bcedca1107e81": "Przypnij projekt",
   "51922e4821d3a5fd": ["Uruchamianie serwerów MCP ", ["provider"]],
-  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [
     ["status", "select", { "completed": "Wyświetlono serwery MCP", "declined": "Odrzucono wyświetlanie serwerów MCP", "failed": "Nie udało się wyświetlić serwerów MCP", "inProgress": "Wyświetlanie serwerów MCP", "other": "Wyświetlanie serwerów MCP", "stopped": "Zatrzymano wyświetlanie serwerów MCP" }]
   ],

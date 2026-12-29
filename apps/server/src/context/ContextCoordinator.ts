@@ -2,7 +2,8 @@
  * Eager and self-healing bootstrap for the Context Mode Coordinator project and thread
  * (`context-coordinator`), plus Coordinator model resolution for MCP sends (`t3_thread_send`).
  */
-import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DESKTOP_REF_PREFIX } from "@t3tools/context-runtime";
+import { CommandId, ProjectId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { Project } from "@t3tools/contracts/project";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -11,24 +12,40 @@ import {
   type ServerSettings,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { resolveFallbackProviderInstanceId } from "./ContextHostConfig.ts";
-import { CONTEXT_COORDINATOR_THREAD_ID, contextCoordinatorWorkspace } from "./ContextMode.ts";
+import {
+  CONTEXT_COORDINATOR_THREAD_ID,
+  IS_LOCAL_CONTEXT_MODE,
+  contextCoordinatorWorkspace,
+} from "./ContextMode.ts";
 import { availablePreset, ContextUsageFallback } from "./ContextUsageFallback.ts";
 
 export const DEFAULT_COORDINATOR_MODEL: ModelSelection = CONTEXT_COORDINATOR_MODELS[0];
+
+/** Fixed id and ref for the desktop main-chat welcome message, seeded once before any model turn. */
+export const CONTEXT_WELCOME_TURN_ITEM_ID = TurnItemId.make("turn-item:context-welcome");
+export const CONTEXT_WELCOME_REF = `${DESKTOP_REF_PREFIX}${CONTEXT_WELCOME_TURN_ITEM_ID}`;
+export const CONTEXT_WELCOME_TEXT =
+  "Hi, I'm Context. Welcome! I can help with what you're working on and handle background work while we talk. Feel free to jump in anytime.";
+const WELCOME_SEEDED_KEY = "welcome_seeded_at";
+const WELCOME_COMMAND_ID = CommandId.make("context-welcome");
 
 const pickFallbackProviderSelection = (
   instanceId: ProviderInstanceId,
@@ -60,7 +77,13 @@ const pickFallbackProviderSelection = (
 /** Serializes concurrent bootstrap/self-heal callers so project/thread creation never races. */
 const ensureCoordinatorLock = Semaphore.makeUnsafe(1);
 
-export interface EnsureContextCoordinatorDeps {
+export interface EnsureContextWelcomeDeps {
+  readonly sql?: SqlClient.SqlClient | undefined;
+  readonly eventSink?: EventSink.EventSinkV2["Service"] | undefined;
+  readonly ids?: IdAllocator.IdAllocatorV2["Service"] | undefined;
+}
+
+export interface EnsureContextCoordinatorDeps extends EnsureContextWelcomeDeps {
   readonly threads: ThreadManagement.ThreadManagementService["Service"];
   readonly projects: ProjectService.ProjectService["Service"];
   readonly threadLaunch: ThreadLaunch.ThreadLaunchService["Service"];
@@ -70,6 +93,90 @@ export interface EnsureContextCoordinatorDeps {
   readonly fallback?: ContextUsageFallback["Service"] | undefined;
   readonly providers?: ReadonlyArray<ServerProvider> | undefined;
 }
+
+/**
+ * Desktop only: seeds the main chat's first assistant welcome message once on an empty Coordinator
+ * thread so the user sees it straight away without waiting for a model turn.
+ */
+export const ensureContextWelcome = Effect.fn("ContextCoordinator.ensureContextWelcome")(
+  function* (deps: EnsureContextWelcomeDeps) {
+    if (
+      !IS_LOCAL_CONTEXT_MODE ||
+      deps.sql === undefined ||
+      deps.eventSink === undefined ||
+      deps.ids === undefined
+    ) {
+      return false;
+    }
+    const { sql, eventSink, ids } = deps;
+    const isFreshEmptyThread = sql<{ readonly allowed: number }>`
+      SELECT NOT EXISTS (
+        SELECT 1 FROM context_kv WHERE key = ${WELCOME_SEEDED_KEY}
+      ) AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ${CONTEXT_COORDINATOR_THREAD_ID}
+      ) AND NOT EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${CONTEXT_COORDINATOR_THREAD_ID}
+      ) AS allowed
+    `.pipe(Effect.map((rows) => rows[0]?.allowed === 1));
+    if (!(yield* isFreshEmptyThread)) return false;
+
+    const now = yield* DateTime.now;
+    const nowIso = DateTime.formatIso(now);
+    const eventId = yield* ids.allocate.event({
+      threadId: CONTEXT_COORDINATOR_THREAD_ID,
+      commandId: WELCOME_COMMAND_ID,
+    });
+    const committed = yield* eventSink.write({
+      onlyIf: isFreshEmptyThread.pipe(Effect.orElseSucceed(() => false)),
+      events: [
+        {
+          id: eventId,
+          type: "turn-item.updated",
+          threadId: CONTEXT_COORDINATOR_THREAD_ID,
+          occurredAt: now,
+          payload: {
+            id: CONTEXT_WELCOME_TURN_ITEM_ID,
+            threadId: CONTEXT_COORDINATOR_THREAD_ID,
+            runId: null,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            // EventSink allocates the real position.
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "dynamic_tool",
+            toolName: "mcp__context_messaging__send_message",
+            input: { text: CONTEXT_WELCOME_TEXT },
+            output: {
+              delivered: true,
+              channel: "desktop",
+              ref: CONTEXT_WELCOME_REF,
+              deliveredAt: nowIso,
+            },
+          },
+        },
+      ],
+    });
+    if (committed.length === 0) return false;
+    yield* sql`
+      INSERT INTO context_kv (key, value, updated_at)
+      VALUES (${WELCOME_SEEDED_KEY}, ${nowIso}, ${nowIso})
+      ON CONFLICT(key) DO NOTHING
+    `;
+    return true;
+  },
+  Effect.catchCause((cause) =>
+    Effect.logWarning("Could not seed Context welcome message", { cause }).pipe(Effect.as(false)),
+  ),
+);
 
 const pickInitialCoordinatorModelSelection = (
   settings: ServerSettings,
@@ -133,13 +240,17 @@ export const ensureContextCoordinatorWith = Effect.fn(
 )(function* (deps: EnsureContextCoordinatorDeps, requested?: ModelSelection) {
   const existingFast = yield* deps.threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
   if (existingFast !== null) {
-    return existingFast.deletedAt === null ? existingFast : null;
+    if (existingFast.deletedAt !== null) return null;
+    yield* ensureContextWelcome(deps);
+    return existingFast;
   }
   return yield* ensureCoordinatorLock.withPermits(1)(
     Effect.gen(function* () {
       const existing = yield* deps.threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
       if (existing !== null) {
-        return existing.deletedAt === null ? existing : null;
+        if (existing.deletedAt !== null) return null;
+        yield* ensureContextWelcome(deps);
+        return existing;
       }
       const workspaceRoot = contextCoordinatorWorkspace();
       // `bootstrap` looks the folder up before it would create it, so it must exist first.
@@ -212,7 +323,9 @@ export const ensureContextCoordinatorWith = Effect.fn(
         );
       void launched;
       const shell = yield* deps.threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
-      return shell !== null && shell.deletedAt === null ? shell : null;
+      if (shell === null || shell.deletedAt !== null) return null;
+      yield* ensureContextWelcome(deps);
+      return shell;
     }),
   );
 });
@@ -227,6 +340,9 @@ export const ensureContextCoordinator = Effect.fn("ContextCoordinator.ensureCont
     const random = yield* SecureRandom.SecureRandom;
     const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
     const fallback = Option.getOrUndefined(yield* Effect.serviceOption(ContextUsageFallback));
+    const sql = Option.getOrUndefined(yield* Effect.serviceOption(SqlClient.SqlClient));
+    const eventSink = Option.getOrUndefined(yield* Effect.serviceOption(EventSink.EventSinkV2));
+    const ids = Option.getOrUndefined(yield* Effect.serviceOption(IdAllocator.IdAllocatorV2));
     const providerRegistry = Option.getOrUndefined(
       yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry),
     );
@@ -235,7 +351,19 @@ export const ensureContextCoordinator = Effect.fn("ContextCoordinator.ensureCont
         ? undefined
         : yield* providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => undefined));
     return yield* ensureContextCoordinatorWith(
-      { threads, projects, threadLaunch, serverSettings, random, fileSystem, fallback, providers },
+      {
+        threads,
+        projects,
+        threadLaunch,
+        serverSettings,
+        random,
+        fileSystem,
+        fallback,
+        providers,
+        sql,
+        eventSink,
+        ids,
+      },
       requested,
     );
   },

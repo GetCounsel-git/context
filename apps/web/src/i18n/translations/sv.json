@@ -4044,7 +4044,6 @@
   "518ab3d00c796a64": "Sökresultat",
   "518bcedca1107e81": "Fäst projekt",
   "51922e4821d3a5fd": ["Startar MCP-servrar för ", ["provider"]],
-  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [["status", "select", { "completed": "Listade MCP-servrar", "declined": "Avböjde att lista MCP-servrar", "failed": "Kunde inte lista MCP-servrar", "inProgress": "Listar MCP-servrar", "other": "Listar MCP-servrar", "stopped": "Slutade lista MCP-servrar" }]],
   "51a0a7b4979ebaaf": "Följ systemets utseende",
   "51ad61d5f3c5a30e": [["source"], "-repo"],
