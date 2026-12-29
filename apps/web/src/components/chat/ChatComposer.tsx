@@ -557,6 +557,8 @@ export interface ChatComposerProps {
   canResume: boolean;
   isRevertingCheckpoint?: boolean;
   sendDisabledReason: string | null;
+  /** Cloud mode: the send leaves this computer, so its AI accounts and models don't matter. */
+  sendsToCloud?: boolean;
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
@@ -790,6 +792,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     canResume,
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
+    sendsToCloud = false,
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
@@ -1333,7 +1336,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThreadModelSelection?.instanceId ?? activeThread?.runtime?.providerInstanceId,
   });
   const noProviderAvailable =
-    selectedProviderEntry === undefined && multipleModelSelections === null;
+    !sendsToCloud && selectedProviderEntry === undefined && multipleModelSelections === null;
   const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
   const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
   const providerSetupInstanceId = noProviderAvailable
@@ -1389,14 +1392,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
-  const sendDisabledReason =
-    externalSendDisabledReason ??
-    (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
-    (activePendingProgress
-      ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+  const sendDisabledReason = sendsToCloud
+    ? null
+    : (externalSendDisabledReason ??
+      (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
+      (activePendingProgress
+        ? attachmentBlockReason
+        : (attachmentBlockReason ??
+          runtimeModeCeilingDenial ??
+          (multipleModelSelections === null ? providerSendBlockReason : null))));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus

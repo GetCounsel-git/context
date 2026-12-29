@@ -403,6 +403,8 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { mainChatSignIn, setupProviders } from "./chat/contextConnect.logic";
 import { ContextSetup } from "./chat/ContextSetup";
+import { useContextCloudMessages, CLOUD_FILE_PREFIX } from "./chat/contextCloudMessages";
+import { useContextCloudSend } from "./chat/useContextCloudSend";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type {
   MessagesTimelineHistoryControls,
@@ -1924,7 +1926,25 @@ export default function ChatView(props: ChatViewProps) {
   const sendQueuesBehindSetup =
     isServerThread && (activeRunPreparing || activeActivityRun?.status === "starting");
   const [setupQueueSendThreadKey, setSetupQueueSendThreadKey] = useState<string | null>(null);
+  /** A file from the Context VM is on Counsel, so it is saved to Downloads; false for any other. */
+  const saveCloudFile = (attachment: ChatFileAttachment) => {
+    if (!attachment.id.startsWith(CLOUD_FILE_PREFIX)) return false;
+    const cloud = window.desktopBridge?.contextCloud;
+    void cloud?.({
+      type: "file",
+      fileId: attachment.id.slice(CLOUD_FILE_PREFIX.length),
+      name: attachment.name,
+    }).then((result) => {
+      if (result.type === "saved") return;
+      toastManager.add({
+        type: "error",
+        title: gt`Could not download ${{ name: attachment.name }}`,
+      });
+    });
+    return true;
+  };
   const downloadFileAttachment = async (attachment: ChatFileAttachment) => {
+    if (saveCloudFile(attachment)) return;
     const connection = readPreparedConnection(environmentId);
     if (!connection) {
       toastManager.add({ type: "error", title: gt`The environment is not connected.` });
@@ -1952,6 +1972,7 @@ export default function ChatView(props: ChatViewProps) {
   };
   const downloadFileAttachmentStable = useStableCallback(downloadFileAttachment);
   const openFileAttachment = (attachment: ChatFileAttachment) => {
+    if (saveCloudFile(attachment)) return;
     if (activeThreadRef) {
       useRightPanelStore.getState().openAttachment(activeThreadRef, attachment);
       return;
@@ -1984,12 +2005,14 @@ export default function ChatView(props: ChatViewProps) {
   const serverWorkNodes = useThreadNodes(workRowsRef);
   // This window's own copies come first: they hold image previews. The rest were sent before a
   // reload or chat switch, or from another device.
+  const cloudMessages = useContextCloudMessages(mainChat);
   const sentHereIds = new Set(optimisticUserMessages.map((message) => message.id));
   const timelineEntriesInput = {
     sideChat: !mainChat,
     optimisticMessages: [
       ...(heldUserMessages?.waiting.filter((message) => !sentHereIds.has(message.id)) ?? []),
       ...optimisticUserMessages,
+      ...cloudMessages.messages,
     ],
     anchoredMessages: anchoredTimelineMessages,
     attachmentUrlById: timelineAttachmentUrlById,
@@ -2005,7 +2028,7 @@ export default function ChatView(props: ChatViewProps) {
     ...(serverProjection === null ? {} : { nodes: serverWorkNodes }),
     visibleTurnItems: serverTimelineRows,
   });
-  const draftTimelineEntries = optimisticUserMessages.map(
+  const draftTimelineEntries = [...optimisticUserMessages, ...cloudMessages.messages].map(
     (message) =>
       ({
         id: message.id,
@@ -3844,7 +3867,17 @@ export default function ChatView(props: ChatViewProps) {
     });
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
-  const onComposerSendStable = useStableCallback(onSend);
+  const sendToCloud = useContextCloudSend(mainChat ? routeThreadRef : null, {
+    promptRef,
+    draftTarget: composerDraftTarget,
+    refOf: cloudMessages.refOf,
+    onDelivered: (sent) => {
+      cloudMessages.add(sent);
+      scrollToEnd(true);
+    },
+    onSent: () => composerRef.current?.resetCursorState(),
+  });
+  const onComposerSendStable = useStableCallback(sendToCloud ?? onSend);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -4845,6 +4878,7 @@ export default function ChatView(props: ChatViewProps) {
                                   onPageScrollRelease={onComposerPageScrollReleaseStable}
                                   onCompactContext={onComposerCompactContextStable}
                                   onSend={onComposerSendStable}
+                                  sendsToCloud={sendToCloud !== null}
                                   onSteerNextQueuedMessage={steerNextQueuedMessageStable}
                                   threadOwesWork={threadOwesWorkStable}
                                   captureDetachedSend={captureDetachedSend}

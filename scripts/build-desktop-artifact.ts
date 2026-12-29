@@ -3159,7 +3159,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: "Context",
-          schemes: ["context", "context-dev"],
+          schemes: ["context", "context-dev", "counsel"],
         },
         {
           name: "Web site URL",

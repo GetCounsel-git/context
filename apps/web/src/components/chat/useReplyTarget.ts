@@ -1,3 +1,4 @@
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useEffect } from "react";
 import { replyDraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -19,9 +20,13 @@ export function useReplyTarget(
   const latest =
     entries.findLast((entry) => entry.kind === "message" && entry.message.role === "assistant") ??
     entries[0];
-  const answered = latest?.kind === "message" && latest.projectedItem ? latest : null;
+  const answered =
+    latest?.kind === "message" && (latest.projectedItem || latest.message.cloud) ? latest : null;
   const text = answered?.message.text ?? "";
-  const itemId = answered?.projectedItem?.sourceItemId;
+  // A cloud message has no turn item here, so it stands for itself.
+  const itemId =
+    answered?.projectedItem?.sourceItemId ??
+    (answered ? TurnItemId.make(answered.message.id) : undefined);
   const answeredId = answered?.message.id;
   const addressed = useComposerDraftStore((store) =>
     target ? store.getComposerDraft(target)?.replyTo?.citation.messageId : undefined,

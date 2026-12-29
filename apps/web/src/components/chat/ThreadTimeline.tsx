@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
 import { T } from "gt-react";
+import { addCloudThreads } from "./contextCloudThreads";
 import { WorkerActivity } from "./WorkerActivity";
 import { ActivityStrip } from "./ActivityStrip";
 import { AgentTroubleStatus } from "./AgentTroubleStatus";
@@ -221,6 +222,8 @@ export function ThreadTimeline({
       parent ? workerShells : [],
       parent ? resolvedRoots : undefined,
     );
+  if (parent)
+    addCloudThreads({ roots, threadOf, answers, mainReplies, reactions }, displayedEntries);
   const unansweredWorkerTrouble =
     [...roots.values()].find((root) => root.replies.size === 0 && root.workerTrouble !== undefined)
       ?.workerTrouble ?? null;

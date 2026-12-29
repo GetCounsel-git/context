@@ -18,8 +18,9 @@ const APP_DISPLAY_NAME = isDevelopment ? "Context (Dev)" : "Context";
 const APP_BUNDLE_ID = isDevelopment
   ? `com.contextsystems.mac.dev.${devBundleIdSuffix || "local"}`
   : "com.contextsystems.mac";
-const APP_PROTOCOL_SCHEMES = isDevelopment ? ["context-dev"] : ["context"];
-const LAUNCHER_VERSION = 23;
+// `counsel` is where Counsel's sign-in returns to.
+const APP_PROTOCOL_SCHEMES = isDevelopment ? ["context-dev", "counsel"] : ["context", "counsel"];
+const LAUNCHER_VERSION = 24;
 const macIconPngPath = NodePath.join(repoRoot, "assets", "context", "macos-1024.png");
 const macIconProjectPath = NodePath.join(repoRoot, "assets", "context", `${MAC_ICON_NAME}.icon`);
 const macIcon16PngPath = NodePath.join(repoRoot, "assets", "context", "macos-16.png");

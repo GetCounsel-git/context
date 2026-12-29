@@ -18,7 +18,7 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
@@ -94,7 +94,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const menuActions = (ownerDocument: Document): MessageMenuAction[] => {
     const { threadRef, onReplyToResponse } = ctx;
     const message = row.message;
-    const itemId = row.projectedItem?.sourceItemId;
+    // A cloud message has no turn item here, so it stands for itself.
+    const itemId =
+      row.projectedItem?.sourceItemId ?? (message.cloud ? TurnItemId.make(message.id) : undefined);
     const done = !message.streaming && message.text.trim() !== "";
     const actions: MessageMenuAction[] = [];
     if (done && threadRef && onReplyToResponse && itemId)
@@ -445,6 +447,8 @@ function AssistantMessageMeta({
         />
         {!message.streaming && projectedItem ? (
           <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+        ) : message.cloud ? (
+          <AssistantReplyButton message={message} itemId={TurnItemId.make(message.id)} />
         ) : null}
         {projectedItem?.item.type === "assistant_message" ? (
           <AssistantForkButton projectedItem={projectedItem} />

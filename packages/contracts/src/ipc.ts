@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { ContextCloudRequest, ContextCloudResult } from "./contextCloud.ts";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
@@ -1260,6 +1261,8 @@ export interface DesktopBridge {
     position?: { x: number; y: number },
     source?: ContextMenuSource,
   ) => Promise<T | null>;
+  /** Signing in to a Counsel cloud account. macOS only, since it comes back on `counsel://`. */
+  contextCloud?: (request: ContextCloudRequest) => Promise<ContextCloudResult>;
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;
   startFileDrag: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;

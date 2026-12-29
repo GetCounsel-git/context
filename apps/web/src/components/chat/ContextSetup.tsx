@@ -75,6 +75,7 @@ import {
   useOpenConnector,
   useRecheckOnFocus,
 } from "./ContextConnectChat";
+import { ContextWhereStep } from "./ContextWhereStep";
 import {
   appStatus,
   connectedApps,
@@ -111,9 +112,11 @@ const STEP_IDS: ReadonlyArray<SetupStep> = SETUP_STEPS.map(({ id }) => id);
 const FIRST_STEP = SETUP_STEPS[0].id;
 
 /** Only what the user chose. Everything else is read from the account and the thread. */
-const ContextSetupProgress = Schema.Struct({
+export const ContextSetupProgress = Schema.Struct({
   /** Where setup is. `new` is the first step, for a chat nobody has used yet. */
   at: Schema.Literals(["new", ...STEP_IDS, "done"]),
+  /** Where they chose to run it. Unset, a new setup still asks. */
+  where: Schema.optionalKey(Schema.Literals(["local", "cloud"])),
   /** The only steps to show, when a reminder in the chat reopened setup for them. */
   detour: Schema.optionalKey(Schema.Array(Schema.Literals(STEP_IDS))),
   /** The provider picked to run the main chat, until it does. Its setup can lead to Settings. */
@@ -123,9 +126,9 @@ const ContextSetupProgress = Schema.Struct({
   /** The attempt at learning whose failure was put off. */
   learningPutOffAttempt: Schema.optionalKey(Schema.Int),
 });
-type ContextSetupProgress = typeof ContextSetupProgress.Type;
+export type ContextSetupProgress = typeof ContextSetupProgress.Type;
 
-const NEW_SETUP_PROGRESS: ContextSetupProgress = { at: "new", reminderHidden: false };
+export const NEW_SETUP_PROGRESS: ContextSetupProgress = { at: "new", reminderHidden: false };
 
 const currentStep = ({ at }: ContextSetupProgress) => (at === "new" ? FIRST_STEP : at);
 
@@ -580,6 +583,7 @@ function SignInStep({
   refused,
   onPick,
   onNext,
+  onBack,
 }: SetupStepProps) {
   const gt = useGT();
   const m = useMessages();
@@ -668,6 +672,7 @@ function SignInStep({
   return (
     <SetupScreen
       title={gt`Hi, I'm Context`}
+      onBack={onBack}
       line={
         manageDenied && serverConfig !== null ? (
           <T>Sign in on the computer Context runs on.</T>
@@ -982,6 +987,8 @@ export function ContextSetup({
   const [progress, setProgress] = useSetupProgress(environmentId);
   const { at, detour, picked = null } = progress;
   const step = currentStep(progress);
+  const { where } = progress;
+  const cloud = window.desktopBridge?.contextCloud;
   const [refused, setRefused] = useState(false);
   const moveMainChat = useMoveMainChat(mainChat);
   // Known only once connected, which can be after the saved providers show. A move fails before that.
@@ -1034,7 +1041,9 @@ export function ContextSetup({
   useEffect(() => {
     if (signedInAs !== null) void move().then((moved) => settle(moved, readyId));
   }, [signedInAs, readyId]);
-  if (!shown || step === "done") return null;
+  // In the cloud there is nothing to set up here: the chat's own input does the sending.
+  if (!shown || step === "done" || (cloud !== undefined && where === "cloud")) return null;
+  const asksWhere = cloud !== undefined && at === "new" && where === undefined;
 
   const steps = detour ?? STEP_IDS;
   const go = (offset: 1 | -1) => () => {
@@ -1051,9 +1060,20 @@ export function ContextSetup({
         "absolute inset-0 overflow-y-auto bg-background scrollbar-gutter-both",
       )}
     >
-      <div className="mx-auto w-full max-w-lg animate-step-in px-6 pt-28 pb-10 text-sm leading-5.5 text-foreground motion-reduce:animate-none">
-        {steps.length > 1 ? <SetupProgressBar step={step} steps={steps} /> : null}
-        {signIn === "checking" && picked === null ? (
+      <div
+        className={cn(
+          "mx-auto w-full animate-step-in px-6 pt-28 pb-10 text-sm leading-5.5 text-foreground motion-reduce:animate-none",
+          asksWhere ? "max-w-2xl" : "max-w-lg",
+        )}
+      >
+        {steps.length > 1 && !asksWhere ? <SetupProgressBar step={step} steps={steps} /> : null}
+        {asksWhere ? (
+          <ContextWhereStep
+            cloud={cloud}
+            onLocal={() => setProgress((now) => ({ ...now, where: "local" }))}
+            onCloud={() => setProgress((now) => ({ ...now, where: "cloud" }))}
+          />
+        ) : signIn === "checking" && picked === null ? (
           <BusyLine>
             <T>Checking your sign-in…</T>
           </BusyLine>
@@ -1076,7 +1096,13 @@ export function ContextSetup({
               }));
             }}
             onSignIn={() => setProgress(({ detour: _, ...now }) => ({ ...now, at: "sign_in" }))}
-            onBack={step === FIRST_STEP ? undefined : go(-1)}
+            onBack={
+              step !== FIRST_STEP
+                ? go(-1)
+                : cloud !== undefined && at === "new"
+                  ? () => setProgress(({ where: _, ...now }) => now)
+                  : undefined
+            }
             onNext={go(1)}
           />
         )}
@@ -1173,7 +1199,10 @@ export function useContextSetupNote(
       ? { state: "not_started" }
       : deriveLearningStatus({ runs, visibleTurnItems, workerShells, workerTasks });
   const settled = useSettled(status);
-  if (mainChat === null || loading || signIn === "checking") return null;
+  // In the cloud, what is or isn't set up on this computer doesn't matter.
+  if (mainChat === null || loading || signIn === "checking" || progress.where === "cloud") {
+    return null;
+  }
 
   if (signIn === "needed") {
     return (

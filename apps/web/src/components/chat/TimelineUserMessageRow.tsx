@@ -1,3 +1,4 @@
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { CONTEXT_COORDINATOR_THREAD_ID, MessageReactions, MessageThreads } from "./messageThreads";
 import { ReplyArc, ReplyLeadLine } from "./ReplyLeadLine";
 import { withoutReplyReference } from "./replyContext.logic";
@@ -1178,7 +1179,9 @@ function UserTimelineRow({
   const threads = use(MessageThreads);
   const repliedBelow = threads?.joined.has(row.message.id) === true;
   const { threadRef, onReplyToResponse } = ctx;
-  const itemId = row.projectedItem?.sourceItemId;
+  const itemId =
+    row.projectedItem?.sourceItemId ??
+    (row.message.cloud ? TurnItemId.make(row.message.id) : undefined);
   // Threads that show in the main chat are answered from its own input, which quotes the message.
   const answer = !threads?.inline
     ? inlineThread?.open

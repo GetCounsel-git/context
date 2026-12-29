@@ -101,6 +101,11 @@ export interface ChatMessage {
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent | undefined;
   /** A Context main-chat row standing in for runs that finished without telling the user. */
   readonly quietRuns?: import("./components/chat/quietRuns.logic").QuietRunGroup;
+  /** Sent to or from the Context VM; there is no run or turn item here behind it. */
+  readonly cloud?: {
+    readonly answers?: MessageId | undefined;
+    readonly reactions?: ReadonlyArray<string> | undefined;
+  };
 }
 
 export interface ProposedPlan {
