@@ -1008,6 +1008,7 @@ interface StagePackageJson {
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
+  readonly t3codeMockKeychain?: boolean;
   readonly private: true;
   readonly packageManager: string;
   readonly description: string;
@@ -4369,6 +4370,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     t3codeCommitHash: commitHash,
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
+    // Read by DesktopPreReadyPlatform.ts; keeps unsigned local macOS builds off the login keychain.
+    ...(options.platform === "mac" && !options.signed ? { t3codeMockKeychain: true } : {}),
     private: true,
     packageManager: rootPackageJson.packageManager,
     description: "Context is a personal AI assistant for your desktop.",

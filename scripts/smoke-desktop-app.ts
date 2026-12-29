@@ -81,6 +81,9 @@ try {
       // Linux CI runners do not allow the Chromium sandbox's user namespaces.
       "--no-sandbox",
       "--remote-debugging-port=0",
+      // Keep macOS smoke runs off the login keychain so they never prompt or claim the real item.
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone smoke script has no Effect runtime.
+      ...(NodeOS.platform() === "darwin" ? ["--use-mock-keychain"] : []),
     ],
     {
       stdio: ["ignore", "inherit", "pipe"],
