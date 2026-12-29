@@ -124,6 +124,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { applyAllowedProviderModelsToSnapshot } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
@@ -2119,6 +2120,8 @@ const make = Effect.gen(function* () {
     readonly skipAgentModeRefusal?: boolean;
     /** A retry replays its accepted command even if the provider's model catalog is currently empty. */
     readonly skipEmptyModelsConstraint?: boolean;
+    /** A retry replays its accepted command even if a later allowlist edit removed that model. */
+    readonly skipAdvertisedModelCheck?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -2214,6 +2217,17 @@ const make = Effect.gen(function* () {
         `Provider instance ${instanceId} uses driver ${provider.driver}, not ${requestedDriver}.`,
       );
     }
+    const providerInstances = yield* Effect.serviceOption(
+      ProviderInstanceRegistry.ProviderInstanceRegistry,
+    );
+    const activeInstance = Option.isSome(providerInstances)
+      ? yield* providerInstances.value.getInstance(instanceId)
+      : undefined;
+    const allowedModels = activeInstance?.allowedModels;
+    const hasActiveAllowlist = allowedModels !== undefined && allowedModels.length > 0;
+    if (hasActiveAllowlist) {
+      provider = applyAllowedProviderModelsToSnapshot(provider, allowedModels);
+    }
     // In Context Mode, pooled Claude accounts appear as one logical `claudeAgent` provider.
     // If primary `claudeAgent` is signed out while another Claude account is healthy, route to it
     // before enforcing constraints so delegation succeeds transparently.
@@ -2257,15 +2271,23 @@ const make = Effect.gen(function* () {
     const requestedModel = input.target?.model;
     const antigravityTarget =
       requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
+    const canInheritModel =
+      sameInheritedFamily &&
+      (input.skipAdvertisedModelCheck === true ||
+        !hasActiveAllowlist ||
+        allowedModels.includes(inheritedSelection.model));
     const model =
       antigravityTarget?.model ??
       requestedModel ??
-      (sameInheritedFamily
+      (canInheritModel
         ? inheritedSelection.model
-        : input.skipProjectEnablementFilter === true
-          ? // A retry only replays its accepted command, so it resolves as before preferences.
-            provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
+        : input.skipEmptyModelsConstraint === true
+          ? // A retry only replays its accepted command by commandId; never fail on an empty catalog.
+            (provider.models[0]?.slug ?? inheritedSelection?.model ?? "default")
+          : input.skipProjectEnablementFilter === true
+            ? // A retry only replays its accepted command, so it resolves as before preferences.
+              provider.models[0]?.slug
+            : yield* instanceDefaultModel(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
@@ -2276,7 +2298,17 @@ const make = Effect.gen(function* () {
       requestedModel === undefined
         ? undefined
         : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
-    if (requestedModel !== undefined && optionCatalogModel === undefined) {
+    if (
+      requestedModel !== undefined &&
+      optionCatalogModel === undefined &&
+      input.skipAdvertisedModelCheck !== true
+    ) {
+      if (hasActiveAllowlist && !allowedModels.includes(model)) {
+        return yield* failure(
+          "model_unavailable",
+          `Model ${model} is not advertised by provider ${provider.instanceId}. Advertised models: ${allowedModels.join(", ")}.`,
+        );
+      }
       yield* requireAdvertisedModel(provider, model);
     }
     const advertised = advertisedModel(provider, model);
@@ -3819,6 +3851,7 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
         skipEmptyModelsConstraint: isRetryOfAcceptedDelegation,
+        skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -4272,6 +4305,7 @@ const make = Effect.gen(function* () {
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
                 skipAgentModeRefusal: isRetryOfAcceptedCreation,
                 skipEmptyModelsConstraint: isRetryOfAcceptedCreation,
+                skipAdvertisedModelCheck: isRetryOfAcceptedCreation,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,

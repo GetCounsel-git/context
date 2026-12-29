@@ -10,6 +10,10 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import {
+  ensureDefaultProviderModel,
+  filterAllowedProviderModels,
+} from "@t3tools/provider-core/server/snapshotProbe";
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
@@ -63,6 +67,7 @@ export const isCachedProviderCorrelated = (input: {
 export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
+  readonly allowedModels?: ReadonlyArray<string> | undefined;
 }): ServerProvider => {
   if (!isCachedProviderCorrelated(input)) {
     return input.fallbackProvider;
@@ -78,7 +83,14 @@ export const hydrateCachedProvider = (input: {
   }
 
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
-  const models = mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models);
+  const mergedModels = mergeProviderModels(
+    input.fallbackProvider.models,
+    input.cachedProvider.models,
+  );
+  const models =
+    input.allowedModels && input.allowedModels.length > 0
+      ? ensureDefaultProviderModel(filterAllowedProviderModels(mergedModels, input.allowedModels))
+      : mergedModels;
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
     models: input.fallbackProvider.auth.subscriptionSharing

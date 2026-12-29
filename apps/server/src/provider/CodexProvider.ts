@@ -48,6 +48,8 @@ import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
   DEFAULT_TIMEOUT_MS,
+  ensureDefaultProviderModel,
+  filterAllowedProviderModels,
   providerModelsFromSettings,
   providerProbeEnvironment,
   spawnAndCollect,
@@ -383,6 +385,8 @@ function parseCodexModelListResponse(
     capabilities: mapCodexModelCapabilities(model),
   }));
 }
+
+export const filterAllowedCodexModels = filterAllowedProviderModels;
 
 export function applyPreferredCodexDefaultModel(
   models: ReadonlyArray<ServerProviderModel>,
@@ -1128,7 +1132,10 @@ export const probeCodexUsageLimits = Effect.fn("probeCodexUsageLimits")(function
 });
 
 const emptyCodexModelsFromSettings = (codexSettings: CodexSettings): ServerProvider["models"] =>
-  appendCustomCodexModels([], codexSettings.customModels);
+  filterAllowedCodexModels(
+    appendCustomCodexModels([], codexSettings.customModels),
+    codexSettings.allowedModels,
+  );
 
 const CODEX_SLASH_COMMANDS: ServerProvider["slashCommands"] = [
   COMPACT_SLASH_COMMAND,
@@ -1378,7 +1385,12 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     checkedAt,
     models: Function.pipe(
       appendCustomCodexModels(snapshot.models ?? [], codexSettings.customModels),
+      (models) => filterAllowedCodexModels(models, codexSettings.allowedModels),
       applyPreferredCodexDefaultModel,
+      (models) =>
+        codexSettings.allowedModels && codexSettings.allowedModels.length > 0
+          ? ensureDefaultProviderModel(models)
+          : models,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),
     ),

@@ -238,6 +238,48 @@ export function providerModelsFromSettings(
   return [...resolvedBuiltInModels, ...customEntries];
 }
 
+export function filterAllowedProviderModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  allowedModels: ReadonlyArray<string> | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (!allowedModels || allowedModels.length === 0) {
+    return models;
+  }
+  const allowed = new Set(allowedModels);
+  return models.filter((model) => allowed.has(model.slug));
+}
+
+export function ensureDefaultProviderModel(
+  models: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> {
+  if (models.length === 0 || models.some((model) => model.isDefault)) {
+    return models;
+  }
+  return models.map((model, index) => (index === 0 ? { ...model, isDefault: true } : model));
+}
+
+export function applyAllowedProviderModelsToSnapshot(
+  snapshot: ServerProvider,
+  allowedModels: ReadonlyArray<string> | undefined,
+): ServerProvider {
+  if (!allowedModels || allowedModels.length === 0) {
+    return snapshot;
+  }
+  const allowed = new Set(allowedModels);
+  const models = ensureDefaultProviderModel(
+    snapshot.models.filter((model) => allowed.has(model.slug)),
+  );
+  const updateRequiredModels = snapshot.updateRequiredModels?.filter((model) =>
+    allowed.has(model.slug),
+  );
+  const { updateRequiredModels: _previous, ...rest } = snapshot;
+  return {
+    ...rest,
+    models,
+    ...(updateRequiredModels && updateRequiredModels.length > 0 ? { updateRequiredModels } : {}),
+  };
+}
+
 export function buildSelectOptionDescriptor(input: {
   readonly id: string;
   readonly label: string;

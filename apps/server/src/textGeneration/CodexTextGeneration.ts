@@ -295,14 +295,20 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       const snapshot = yield* getSnapshot;
       const models = snapshot.models;
       const requestedModel = modelSelection.model;
-      const listed = models.filter((candidate) => !candidate.isCustom);
+      const allowedModels = effectiveConfig.allowedModels;
+      const hasAllowlist = allowedModels !== undefined && allowedModels.length > 0;
+      const allowedSnapshotModels = hasAllowlist
+        ? models.filter((candidate) => allowedModels.includes(candidate.slug))
+        : models;
+      const listed = allowedSnapshotModels.filter((candidate) => !candidate.isCustom);
       // An unlisted slug is one this account can't run, e.g. gpt-6-luna on a ChatGPT login.
       const requestedFamily = codexModelFamily(requestedModel);
       const matchedModel =
-        models.find((candidate) => candidate.slug === requestedModel)?.slug ??
+        allowedSnapshotModels.find((candidate) => candidate.slug === requestedModel)?.slug ??
         // Managed snapshots omit configured custom models; send those as requested.
         readCustomModelEntries(codexConfig.customModels).find(
-          (entry) => entry.slug === requestedModel,
+          (entry) =>
+            entry.slug === requestedModel && (!hasAllowlist || allowedModels.includes(entry.slug)),
         )?.slug ??
         listed.find((candidate) => codexModelFamily(candidate.slug) === requestedFamily)?.slug;
       const model =
@@ -310,7 +316,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         listed.find((candidate) => candidate.isDefault)?.slug ??
         listed.find((candidate) => !candidate.isLegacy)?.slug ??
         listed[0]?.slug ??
-        requestedModel;
+        (hasAllowlist
+          ? (allowedSnapshotModels.find((candidate) => candidate.isDefault)?.slug ??
+            allowedSnapshotModels[0]?.slug ??
+            allowedModels[0]!)
+          : requestedModel);
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);

@@ -52,6 +52,8 @@ export interface ProviderInstance {
   readonly displayName: string | undefined;
   readonly accentColor?: string | undefined;
   readonly enabled: boolean;
+  /** When non-empty, only these model slugs may be advertised or retained from cache. */
+  readonly allowedModels?: ReadonlyArray<string> | undefined;
   readonly snapshot: ManagedServerProvider;
   readonly snapshotForCwd?: (
     cwd: string,
