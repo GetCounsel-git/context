@@ -1,10 +1,6 @@
 /**
- * Desktop only: starts the post-onboarding learning flow when the user consents in onboarding
- * (or retries after a failed attempt). Runs a fast provider-matched "Quick first look" worker
- * (recent Claude Code / Codex projects + git state first, falling back to this week's mail &
- * calendar) in parallel with the unchanged 90-day `get-to-know-user` deep run, including when
- * no apps are connected yet. Progress and completion are derived directly from the thread's live
- * orchestration projection on the client, without polling.
+ * Desktop only: starts the post-onboarding learning flow (fast "Quick first look" worker in
+ * parallel with the 90-day `get-to-know-user` run, including when no apps are connected yet).
  */
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -13,7 +9,6 @@ import type {
   ContextGetToKnowResult,
 } from "@t3tools/contracts/contextConnectors";
 import { SCOUT_FOLDER_SLUG } from "@t3tools/context-runtime";
-import type * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -132,11 +127,7 @@ export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* 
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
   const firstLookContext = yield* Effect.context<
-    | FileSystem.FileSystem
-    | Path.Path
-    | HostProcess.HomeDirectory
-    | HostProcess.Platform
-    | ChildProcessSpawner.ChildProcessSpawner
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
   >();
 
   /** Starts learning on explicit consent, and again only on retry when no learning run is active. */

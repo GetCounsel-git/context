@@ -1,8 +1,6 @@
 /**
- * Desktop only: fast local project snapshot and provider-matched fast-model selection for the
- * post-onboarding "Quick first look" worker. Reuses `AgentSessionScanner` for Claude Code and
- * Codex discovery and worktree-to-main-repo mapping, tightens Context/temp filtering, and adds
- * lightweight parallel git state + open PRs (when `gh` is authenticated).
+ * Desktop only: fast local project snapshot (reusing `AgentSessionScanner` + parallel git/gh state)
+ * and provider-matched fast-model selection for the post-onboarding "Quick first look" worker.
  */
 import * as NodeOS from "node:os";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -68,8 +66,7 @@ export function resolveFirstLookFastModel(
   return null;
 }
 
-const normalizeSlash = (value: string): string =>
-  value.replaceAll("\\", "/").replace(/\/+$/u, "");
+const normalizeSlash = (value: string): string => value.replaceAll("\\", "/").replace(/\/+$/u, "");
 
 /** Extra Context-specific guard against Context internal workspaces, temp dirs, and caches. */
 export function isContextFirstLookExcludedPath(
@@ -155,235 +152,257 @@ const parseGitHubSlug = (remoteOrRepo: string | null | undefined): string | null
   return match?.[1] ?? null;
 };
 
-export const gatherFirstLookSnapshot = (
-  scanner: AgentSessionScanner.AgentSessionScanner["Service"],
-) =>
-  Effect.gen(function* () {
-  const processRunner = yield* ProcessRunner.ProcessRunner;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const homeDir = yield* HostProcess.HomeDirectory;
-  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-  const rawTmp = NodeOS.tmpdir();
-  const realTmp = yield* fileSystem.realPath(rawTmp).pipe(Effect.orElseSucceed(() => rawTmp));
-  const tmpDirs = [rawTmp, realTmp];
+export const gatherFirstLookSnapshot = Effect.fn("ContextFirstLook.gather")(
+  function* (scanner: AgentSessionScanner.AgentSessionScanner["Service"]) {
+    const processRunner = yield* ProcessRunner.ProcessRunner;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const homeDir = yield* HostProcess.HomeDirectory;
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const rawTmp = NodeOS.tmpdir();
+    const realTmp = yield* fileSystem.realPath(rawTmp).pipe(Effect.orElseSucceed(() => rawTmp));
+    const tmpDirs = [rawTmp, realTmp];
 
-  const runShort = (command: string, args: ReadonlyArray<string>, timeout: typeof GIT_CMD_TIMEOUT | typeof GH_CMD_TIMEOUT) =>
-    processRunner
-      .run({
-        command,
-        args,
-        timeout,
-        timeoutBehavior: "timedOutResult",
-        maxOutputBytes: MAX_CMD_OUTPUT_BYTES,
-        outputMode: "truncate",
+    const runShort = (
+      command: string,
+      args: ReadonlyArray<string>,
+      timeout: typeof GIT_CMD_TIMEOUT | typeof GH_CMD_TIMEOUT,
+    ) =>
+      processRunner
+        .run({
+          command,
+          args,
+          timeout,
+          timeoutBehavior: "timedOutResult",
+          maxOutputBytes: MAX_CMD_OUTPUT_BYTES,
+          outputMode: "truncate",
+        })
+        .pipe(
+          Effect.map((result) =>
+            result.code === 0 && !result.timedOut ? result.stdout.trim() : null,
+          ),
+          Effect.orElseSucceed(() => null),
+        );
+
+    const scanResult = yield* scanner.scan.pipe(
+      Effect.orElseSucceed(() => ({ candidates: [], scannedAt: "" })),
+    );
+
+    // Keep only Claude Code / Codex candidates, double-checked against Context/temp paths.
+    const seen = new Set<string>();
+    const gitCandidates = scanResult.candidates
+      .filter((candidate) => {
+        if (candidate.git === null) return false;
+        const hasCodingSource = candidate.sources.some(
+          (source) => source === "claudeAgent" || source === "codex",
+        );
+        if (!hasCodingSource) return false;
+        const resolved = path.resolve(candidate.path);
+        if (isContextFirstLookExcludedPath(resolved, homeDir, tmpDirs)) return false;
+        const key = normalizeProjectPathForComparison(resolved);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
       })
-      .pipe(
-        Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout.trim() : null)),
-        Effect.orElseSucceed(() => null),
-      );
+      .slice(0, MAX_ENRICHED_REPOS);
 
-  const scanResult = yield* scanner.scan.pipe(
-    Effect.orElseSucceed(() => ({ candidates: [], scannedAt: "" })),
-  );
+    const openPrsEffect: Effect.Effect<ReadonlyArray<FirstLookOpenPr>> =
+      isContextGitHubAuthenticated()
+        ? runShort(
+            "gh",
+            [
+              "search",
+              "prs",
+              "--author=@me",
+              "--state=open",
+              `--limit=${MAX_OPEN_PRS}`,
+              "--json",
+              "repository,number,title,updatedAt,isDraft",
+            ],
+            GH_CMD_TIMEOUT,
+          ).pipe(
+            Effect.map((stdout) => {
+              if (!stdout) return [];
+              try {
+                const parsed = JSON.parse(stdout) as Array<{
+                  repository?: { nameWithOwner?: string };
+                  number?: number;
+                  title?: string;
+                  updatedAt?: string;
+                  isDraft?: boolean;
+                }>;
+                return parsed.flatMap((row) =>
+                  row.repository?.nameWithOwner &&
+                  typeof row.number === "number" &&
+                  typeof row.title === "string"
+                    ? [
+                        {
+                          repository: row.repository.nameWithOwner,
+                          number: row.number,
+                          title: row.title,
+                          updatedAt: row.updatedAt ?? "",
+                          isDraft: row.isDraft === true,
+                        },
+                      ]
+                    : [],
+                );
+              } catch {
+                return [];
+              }
+            }),
+          )
+        : Effect.succeed([]);
 
-  // Keep only Claude Code / Codex candidates, double-checked against Context/temp paths.
-  const seen = new Set<string>();
-  const gitCandidates = scanResult.candidates
-    .filter((candidate) => {
-      if (candidate.git === null) return false;
-      const hasCodingSource = candidate.sources.some(
-        (source) => source === "claudeAgent" || source === "codex",
-      );
-      if (!hasCodingSource) return false;
-      const resolved = path.resolve(candidate.path);
-      if (isContextFirstLookExcludedPath(resolved, homeDir, tmpDirs)) return false;
-      const key = normalizeProjectPathForComparison(resolved);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    })
-    .slice(0, MAX_ENRICHED_REPOS);
+    const [enrichedRepos, openPrs] = yield* Effect.all(
+      [
+        Effect.forEach(
+          gitCandidates,
+          (candidate) =>
+            Effect.gen(function* () {
+              const [branch, status, recentRefs, logHead] = yield* Effect.all(
+                [
+                  runShort(
+                    "git",
+                    ["-C", candidate.path, "rev-parse", "--abbrev-ref", "HEAD"],
+                    GIT_CMD_TIMEOUT,
+                  ),
+                  runShort("git", ["-C", candidate.path, "status", "--porcelain"], GIT_CMD_TIMEOUT),
+                  runShort(
+                    "git",
+                    [
+                      "-C",
+                      candidate.path,
+                      "for-each-ref",
+                      "--sort=-committerdate",
+                      "--count=4",
+                      "--format=%(committerdate:unix)|%(committerdate:relative)|%(refname:short)|%(contents:subject)",
+                      "refs/heads/",
+                    ],
+                    GIT_CMD_TIMEOUT,
+                  ),
+                  runShort(
+                    "git",
+                    ["-C", candidate.path, "log", "-n", "4", "--format=%ct|%cr|%s"],
+                    GIT_CMD_TIMEOUT,
+                  ),
+                ],
+                { concurrency: "unbounded" },
+              );
 
-  const openPrsEffect: Effect.Effect<ReadonlyArray<FirstLookOpenPr>> = isContextGitHubAuthenticated()
-    ? runShort(
-        "gh",
-        [
-          "search",
-          "prs",
-          "--author=@me",
-          "--state=open",
-          `--limit=${MAX_OPEN_PRS}`,
-          "--json",
-          "repository,number,title,updatedAt,isDraft",
-        ],
-        GH_CMD_TIMEOUT,
-      ).pipe(
-        Effect.map((stdout) => {
-          if (!stdout) return [];
-          try {
-            const parsed = JSON.parse(stdout) as Array<{
-              repository?: { nameWithOwner?: string };
-              number?: number;
-              title?: string;
-              updatedAt?: string;
-              isDraft?: boolean;
-            }>;
-            return parsed.flatMap((row) =>
-              row.repository?.nameWithOwner &&
-              typeof row.number === "number" &&
-              typeof row.title === "string"
-                ? [
-                    {
-                      repository: row.repository.nameWithOwner,
-                      number: row.number,
-                      title: row.title,
-                      updatedAt: row.updatedAt ?? "",
-                      isDraft: row.isDraft === true,
-                    },
-                  ]
-                : [],
-            );
-          } catch {
-            return [];
-          }
-        }),
-      )
-    : Effect.succeed([]);
-
-  const [enrichedRepos, openPrs] = yield* Effect.all(
-    [
-      Effect.forEach(
-        gitCandidates,
-        (candidate) =>
-          Effect.gen(function* () {
-            const [branch, status, recentRefs, logHead] = yield* Effect.all(
-              [
-                runShort("git", ["-C", candidate.path, "rev-parse", "--abbrev-ref", "HEAD"], GIT_CMD_TIMEOUT),
-                runShort("git", ["-C", candidate.path, "status", "--porcelain"], GIT_CMD_TIMEOUT),
-                runShort(
-                  "git",
-                  [
-                    "-C",
-                    candidate.path,
-                    "for-each-ref",
-                    "--sort=-committerdate",
-                    "--count=4",
-                    "--format=%(committerdate:unix)|%(committerdate:relative)|%(refname:short)|%(contents:subject)",
-                    "refs/heads/",
-                  ],
-                  GIT_CMD_TIMEOUT,
+              const uncommittedFiles = status ? status.split("\n").filter(Boolean).length : 0;
+              const parsedBranches = (recentRefs ?? "")
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => {
+                  const [ts, rel, ref, ...subjectParts] = line.split("|");
+                  const unixSec = Number(ts);
+                  return {
+                    tsMs: Number.isFinite(unixSec) ? unixSec * 1000 : 0,
+                    branch: ref ?? "",
+                    relativeTime: rel ?? "",
+                    subject: subjectParts.join("|"),
+                  };
+                });
+              const parsedCommits = (logHead ?? "")
+                .split("\n")
+                .filter(Boolean)
+                .map((line) => {
+                  const [ts, rel, ...subjectParts] = line.split("|");
+                  const unixSec = Number(ts);
+                  return {
+                    tsMs: Number.isFinite(unixSec) ? unixSec * 1000 : 0,
+                    relativeTime: rel ?? "",
+                    subject: subjectParts.join("|"),
+                  };
+                });
+              const sessionMs = candidate.lastActiveAt
+                ? Date.parse(candidate.lastActiveAt) || 0
+                : 0;
+              const latestGitMs = Math.max(
+                parsedBranches[0]?.tsMs ?? 0,
+                parsedCommits[0]?.tsMs ?? 0,
+              );
+              const repoSlug = parseGitHubSlug(candidate.git?.repository);
+              return {
+                name: candidate.title,
+                repoSlug,
+                sources: candidate.sources.filter(
+                  (source) => source === "claudeAgent" || source === "codex",
                 ),
-                runShort("git", ["-C", candidate.path, "log", "-n", "4", "--format=%ct|%cr|%s"], GIT_CMD_TIMEOUT),
-              ],
-              { concurrency: "unbounded" },
-            );
+                branch: branch ?? "unknown",
+                uncommittedFiles,
+                recentBranches: parsedBranches
+                  .slice(0, 3)
+                  .map(({ branch: b, relativeTime, subject }) => ({
+                    branch: b,
+                    relativeTime,
+                    subject,
+                  })),
+                recentCommits: parsedCommits.slice(0, 3).map(({ relativeTime, subject }) => ({
+                  relativeTime,
+                  subject,
+                })),
+                baseActivityMs: Math.max(sessionMs, latestGitMs),
+              };
+            }),
+          { concurrency: 4 },
+        ),
+        openPrsEffect,
+      ],
+      { concurrency: "unbounded" },
+    );
 
-            const uncommittedFiles = status ? status.split("\n").filter(Boolean).length : 0;
-            const parsedBranches = (recentRefs ?? "")
-              .split("\n")
-              .filter(Boolean)
-              .map((line) => {
-                const [ts, rel, ref, ...subjectParts] = line.split("|");
-                const unixSec = Number(ts);
-                return {
-                  tsMs: Number.isFinite(unixSec) ? unixSec * 1000 : 0,
-                  branch: ref ?? "",
-                  relativeTime: rel ?? "",
-                  subject: subjectParts.join("|"),
-                };
-              });
-            const parsedCommits = (logHead ?? "")
-              .split("\n")
-              .filter(Boolean)
-              .map((line) => {
-                const [ts, rel, ...subjectParts] = line.split("|");
-                const unixSec = Number(ts);
-                return {
-                  tsMs: Number.isFinite(unixSec) ? unixSec * 1000 : 0,
-                  relativeTime: rel ?? "",
-                  subject: subjectParts.join("|"),
-                };
-              });
-            const sessionMs = candidate.lastActiveAt ? Date.parse(candidate.lastActiveAt) || 0 : 0;
-            const latestGitMs = Math.max(parsedBranches[0]?.tsMs ?? 0, parsedCommits[0]?.tsMs ?? 0);
-            const repoSlug = parseGitHubSlug(candidate.git?.repository);
-            return {
-              name: candidate.title,
-              repoSlug,
-              sources: candidate.sources.filter(
-                (source) => source === "claudeAgent" || source === "codex",
-              ),
-              branch: branch ?? "unknown",
-              uncommittedFiles,
-              recentBranches: parsedBranches.slice(0, 3).map(({ branch: b, relativeTime, subject }) => ({
-                branch: b,
-                relativeTime,
-                subject,
-              })),
-              recentCommits: parsedCommits.slice(0, 3).map(({ relativeTime, subject }) => ({
-                relativeTime,
-                subject,
-              })),
-              baseActivityMs: Math.max(sessionMs, latestGitMs),
-            };
-          }),
-        { concurrency: 4 },
-      ),
-      openPrsEffect,
-    ],
-    { concurrency: "unbounded" },
-  );
+    const prsByRepo = new Map<string, Array<FirstLookOpenPr>>();
+    for (const pr of openPrs) {
+      const key = pr.repository.toLowerCase();
+      const list = prsByRepo.get(key) ?? [];
+      list.push(pr);
+      prsByRepo.set(key, list);
+    }
 
-  const prsByRepo = new Map<string, Array<FirstLookOpenPr>>();
-  for (const pr of openPrs) {
-    const key = pr.repository.toLowerCase();
-    const list = prsByRepo.get(key) ?? [];
-    list.push(pr);
-    prsByRepo.set(key, list);
-  }
+    const recentProjects: Array<FirstLookProject> = [];
+    for (const repo of enrichedRepos) {
+      const repoPrs = repo.repoSlug ? (prsByRepo.get(repo.repoSlug.toLowerCase()) ?? []) : [];
+      const latestPrMs = repoPrs.reduce(
+        (max, pr) => Math.max(max, Date.parse(pr.updatedAt) || 0),
+        0,
+      );
+      const lastActivityMs = Math.max(repo.baseActivityMs, latestPrMs);
+      if (nowMs - lastActivityMs > RECENT_PROJECT_WINDOW_MS) continue;
+      recentProjects.push({
+        name: repo.name,
+        repoSlug: repo.repoSlug,
+        sources: repo.sources,
+        branch: repo.branch,
+        uncommittedFiles: repo.uncommittedFiles,
+        recentBranches: repo.recentBranches,
+        recentCommits: repo.recentCommits,
+        openPrs: repoPrs.slice(0, 4),
+        lastActivityMs,
+      });
+    }
+    recentProjects.sort((left, right) => right.lastActivityMs - left.lastActivityMs);
 
-  const recentProjects: Array<FirstLookProject> = [];
-  for (const repo of enrichedRepos) {
-    const repoPrs = repo.repoSlug ? (prsByRepo.get(repo.repoSlug.toLowerCase()) ?? []) : [];
-    const latestPrMs = repoPrs.reduce((max, pr) => Math.max(max, Date.parse(pr.updatedAt) || 0), 0);
-    const lastActivityMs = Math.max(repo.baseActivityMs, latestPrMs);
-    if (nowMs - lastActivityMs > RECENT_PROJECT_WINDOW_MS) continue;
-    recentProjects.push({
-      name: repo.name,
-      repoSlug: repo.repoSlug,
-      sources: repo.sources,
-      branch: repo.branch,
-      uncommittedFiles: repo.uncommittedFiles,
-      recentBranches: repo.recentBranches,
-      recentCommits: repo.recentCommits,
-      openPrs: repoPrs.slice(0, 4),
-      lastActivityMs,
-    });
-  }
-  recentProjects.sort((left, right) => right.lastActivityMs - left.lastActivityMs);
+    const coveredSlugs = new Set(
+      recentProjects.map((project) => project.repoSlug?.toLowerCase()).filter(Boolean),
+    );
+    const extraByRepo = new Map<string, Array<FirstLookOpenPr>>();
+    for (const pr of openPrs) {
+      if (coveredSlugs.has(pr.repository.toLowerCase())) continue;
+      const updatedMs = Date.parse(pr.updatedAt) || 0;
+      if (nowMs - updatedMs > RECENT_PROJECT_WINDOW_MS) continue;
+      const list = extraByRepo.get(pr.repository) ?? [];
+      list.push(pr);
+      extraByRepo.set(pr.repository, list);
+    }
 
-  const coveredSlugs = new Set(
-    recentProjects.map((project) => project.repoSlug?.toLowerCase()).filter(Boolean),
-  );
-  const extraByRepo = new Map<string, Array<FirstLookOpenPr>>();
-  for (const pr of openPrs) {
-    if (coveredSlugs.has(pr.repository.toLowerCase())) continue;
-    const updatedMs = Date.parse(pr.updatedAt) || 0;
-    if (nowMs - updatedMs > RECENT_PROJECT_WINDOW_MS) continue;
-    const list = extraByRepo.get(pr.repository) ?? [];
-    list.push(pr);
-    extraByRepo.set(pr.repository, list);
-  }
+    const extraActivePrRepos = Array.from(extraByRepo.entries(), ([repository, prs]) => ({
+      repository,
+      openPrs: prs.slice(0, 4),
+    }));
 
-  const extraActivePrRepos = Array.from(extraByRepo.entries(), ([repository, prs]) => ({
-    repository,
-    openPrs: prs.slice(0, 4),
-  }));
-
-  return { recentProjects, extraActivePrRepos } satisfies FirstLookSnapshot;
-}).pipe(
-  Effect.withSpan("ContextFirstLook.gather"),
+    return { recentProjects, extraActivePrRepos } satisfies FirstLookSnapshot;
+  },
   Effect.timeoutOption(FIRST_LOOK_SCAN_DEADLINE),
   Effect.map((result) =>
     result._tag === "Some" ? result.value : { recentProjects: [], extraActivePrRepos: [] },
@@ -399,7 +418,8 @@ export function formatFirstLookSnapshot(snapshot: FirstLookSnapshot): string {
   const lines: Array<string> = [];
   for (const project of snapshot.recentProjects) {
     const label = project.repoSlug ?? project.name;
-    const dirty = project.uncommittedFiles > 0 ? `, uncommitted files: ${project.uncommittedFiles}` : "";
+    const dirty =
+      project.uncommittedFiles > 0 ? `, uncommitted files: ${project.uncommittedFiles}` : "";
     lines.push(`### ${label} (branch: ${project.branch}${dirty})`);
     for (const branch of project.recentBranches) {
       lines.push(`- branch ${branch.branch} (${branch.relativeTime}): ${branch.subject}`);
