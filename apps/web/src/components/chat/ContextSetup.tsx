@@ -1,8 +1,8 @@
 /**
  * Setup for Context's main chat: its own screens in place of the chat, one step at a time. Sign in to
- * a provider, connect the apps work lives in, then let Context learn how they work. Every step
- * can be skipped, and what is still missing is one quiet line in the chat. All of it is only drawn
- * here: it costs no usage, and the model never sees it.
+ * a provider, connect the apps work lives in, then let Context learn how they work. Skipping a step
+ * leads to the next one, and what is still missing is one quiet line in the chat. All of it is only
+ * drawn here: it costs no usage, and the model never sees it.
  */
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
@@ -23,9 +23,17 @@ import { isWebUrl } from "@t3tools/shared/url";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
+import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -58,7 +66,6 @@ import {
   APPS,
   AppRow,
   ChoiceRow,
-  type ConnectorCheck,
   DoneMark,
   GRAY_RINGS,
   openInBrowser,
@@ -72,98 +79,79 @@ import {
   appStatus,
   connectedApps,
   type ContextConnectApp,
-  ContextSetupProgress,
   coordinatorModelSelection,
   deriveLearningStatus,
-  hasLearned,
   isMailMissing,
   isProviderUsable,
   type LearningFailureReason,
   type LearningStatus,
   mainChatOption,
   mainChatSignIn,
-  NEW_SETUP_PROGRESS,
   offeredApps,
   setupApp,
   type SetupProvider,
   setupProviders,
-  type SetupStep,
 } from "./contextConnect.logic";
+import { SetupScreen, type SetupStepProps } from "./ContextSetupScreen";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-const STEPS: ReadonlyArray<SetupStep> = ["sign_in", "apps", "learn"];
+/** Setup's steps, in order. A step's id is saved while setup is on it. */
+const SETUP_STEPS = [
+  { id: "sign_in", Screen: SignInStep },
+  { id: "apps", Screen: AppsStep },
+  { id: "learn", Screen: LearnStep },
+] as const satisfies ReadonlyArray<{ id: string; Screen: ComponentType<SetupStepProps> }>;
 
-/** So the keyboard and screen readers follow from one screen to the next. */
-const focusOnMount = (heading: HTMLElement | null) => heading?.focus({ preventScroll: true });
+type SetupStep = (typeof SETUP_STEPS)[number]["id"];
+const STEP_IDS: ReadonlyArray<SetupStep> = SETUP_STEPS.map(({ id }) => id);
+const FIRST_STEP = SETUP_STEPS[0].id;
 
-/**
- * One screen of setup: how far along it is, what it asks for, and the ways on from it. The buttons
- * keep their place from screen to screen, whatever is above them.
- */
-function SetupScreen({
-  icon,
-  title,
-  line,
-  onBack,
-  onSkip,
-  next,
-  children,
-}: {
-  icon?: ReactNode;
-  title: string;
-  line?: ReactNode;
-  onBack?: (() => void) | undefined;
-  onSkip?: (() => void) | undefined;
-  /** The one filled button. */
-  next?: ReactNode;
-  children?: ReactNode;
-}) {
-  return (
-    <>
-      <header>
-        <h1
-          key={title}
-          ref={focusOnMount}
-          tabIndex={-1}
-          className="flex items-center gap-2 text-lg font-semibold tracking-tight outline-none"
-        >
-          {icon}
-          {title}
-        </h1>
-        {line ? <p className="mt-0.5 text-pretty text-muted-foreground">{line}</p> : null}
-      </header>
-      <div className="mt-5 min-h-32">{children}</div>
-      <footer className="mt-6 -ms-2.5 flex items-center gap-1">
-        {onBack ? (
-          <Button size="sm-pill" variant="ghost-muted" onClick={onBack}>
-            <T>Back</T>
-          </Button>
-        ) : null}
-        <div className="flex-1" />
-        {onSkip ? (
-          <Button size="sm-pill" variant="ghost-muted" onClick={onSkip}>
-            <T>Skip</T>
-          </Button>
-        ) : null}
-        {next}
-      </footer>
-    </>
-  );
+/** Only what the user chose. Everything else is read from the account and the thread. */
+const ContextSetupProgress = Schema.Struct({
+  /** Where setup is. `new` is the first step, for a chat nobody has used yet. */
+  at: Schema.Literals(["new", ...STEP_IDS, "done"]),
+  /** The only steps to show, when a reminder in the chat reopened setup for them. */
+  detour: Schema.optionalKey(Schema.Array(Schema.Literals(STEP_IDS))),
+  /** The provider picked to run the main chat, until it does. Its setup can lead to Settings. */
+  picked: Schema.optionalKey(Schema.String),
+  /** The one-line note that email isn't connected was closed. */
+  reminderHidden: Schema.Boolean,
+  /** The attempt at learning whose failure was put off. */
+  learningPutOffAttempt: Schema.optionalKey(Schema.Int),
+});
+type ContextSetupProgress = typeof ContextSetupProgress.Type;
+
+const NEW_SETUP_PROGRESS: ContextSetupProgress = { at: "new", reminderHidden: false };
+
+const currentStep = ({ at }: ContextSetupProgress) => (at === "new" ? FIRST_STEP : at);
+
+/** One step on or back from `step`, or unchanged if setup has moved off it in the meantime. */
+function moveFrom(
+  progress: ContextSetupProgress,
+  step: SetupStep,
+  offset: 1 | -1,
+): ContextSetupProgress {
+  if (currentStep(progress) !== step) return progress;
+  const { picked: _, detour, ...rest } = progress;
+  const steps = detour ?? STEP_IDS;
+  const next = steps[steps.indexOf(step) + offset];
+  if (next === undefined) return { ...rest, at: "done" };
+  return { ...rest, at: next, ...(detour ? { detour } : {}) };
 }
 
-function SetupProgressBar({ step }: { step: SetupStep }) {
+function SetupProgressBar({ step, steps }: { step: SetupStep; steps: ReadonlyArray<SetupStep> }) {
   const gt = useGT();
-  const current = STEPS.indexOf(step);
+  const current = steps.indexOf(step);
   return (
     <div className="mb-6 flex gap-1">
       <span className="sr-only">
-        {gt`Step ${{ step: current + 1 }} of ${{ total: STEPS.length }}`}
+        {gt`Step ${{ step: current + 1 }} of ${{ total: steps.length }}`}
       </span>
-      {STEPS.map((each, index) => (
+      {steps.map((each, index) => (
         <span
           key={each}
           aria-hidden
@@ -591,20 +579,8 @@ function SignInStep({
   picked,
   refused,
   onPick,
-  onSkip,
   onNext,
-}: {
-  environmentId: EnvironmentId;
-  options: ReadonlyArray<SetupProvider>;
-  /** What the main chat runs on. */
-  running: SetupProvider | undefined;
-  picked: string | null;
-  /** The main chat couldn't be moved to what was picked. */
-  refused: boolean;
-  onPick: (instanceId: ProviderInstanceId | null) => void;
-  onSkip: () => void;
-  onNext: () => void;
-}) {
+}: SetupStepProps) {
   const gt = useGT();
   const m = useMessages();
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
@@ -658,7 +634,7 @@ function SignInStep({
         preparing={stepOf(open.provider) !== "signIn"}
         canSignIn={canSignIn}
         setup={setup}
-        onSkip={onSkip}
+        onSkip={onNext}
       />
     );
   }
@@ -671,7 +647,7 @@ function SignInStep({
         title={gt`Set up ${{ name }}`}
         line={<T>Finish in Settings, then come back here.</T>}
         onBack={() => onPick(null)}
-        onSkip={onSkip}
+        onSkip={onNext}
         next={
           <SettingsButton environmentId={environmentId} instanceId={provider.instanceId} primary />
         }
@@ -701,7 +677,7 @@ function SignInStep({
           <T>Sign in to get started.</T>
         )
       }
-      onSkip={signedIn ? undefined : onSkip}
+      onSkip={signedIn ? undefined : onNext}
       next={
         signedIn ? (
           <Button size="sm-pill" variant="inverse" onClick={onNext}>
@@ -796,19 +772,10 @@ function SignInStep({
 }
 
 /** The apps this account can connect. Any of them will do, so none has to come before another. */
-function AppsStep({
-  connectable,
-  check,
-  onBack,
-  onNext,
-}: {
-  /** Whether the provider the main chat runs on has apps at all. */
-  connectable: boolean;
-  check: ConnectorCheck;
-  onBack: () => void;
-  onNext: () => void;
-}) {
+function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
   const gt = useGT();
+  const connectable =
+    running !== undefined && running.service !== null && isProviderUsable(running.provider);
   const result = check.data;
   const statusOf = (app: ContextConnectApp) => (result ? appStatus(result, app) : "unknown");
   const { waitingFor, open, ...opened } = useOpenConnector(statusOf, check);
@@ -879,46 +846,53 @@ function AppsStep({
 }
 
 /** Asks before anything is read. Once it starts, Context says so in the chat, where it reports back. */
-function LearnStep({
-  environmentId,
-  result,
-  onBack,
-  onSkip,
-  onStarted,
-}: {
-  environmentId: EnvironmentId;
-  result: ContextConnectorsResult | null;
-  onBack: () => void;
-  onSkip: () => void;
-  onStarted: () => void;
-}) {
+function LearnStep({ environmentId, running, check, onBack, onNext, onSignIn }: SetupStepProps) {
   const gt = useGT();
   const getToKnow = useGetToKnow(environmentId);
   const [state, setState] = useState<"idle" | "starting" | "failed">("idle");
   const start = async () => {
     setState("starting");
-    if (await getToKnow(false)) onStarted();
+    if (await getToKnow()) onNext();
     else setState("failed");
   };
+  const signedIn = running !== undefined && isProviderUsable(running.provider);
+  const apps = check.data ? connectedApps(check.data) : [];
   return (
     <SetupScreen
       title={gt`Let me learn how you work`}
-      line={<T>I'll read about 90 days from these apps. Nothing is sent or changed.</T>}
+      line={
+        !signedIn ? (
+          <T>Sign in first, so I have something to run on.</T>
+        ) : apps.length > 0 ? (
+          <T>I'll read about 90 days from these apps. Nothing is sent or changed.</T>
+        ) : (
+          <T>
+            I'll read what I can from your apps and ask you about the rest. Nothing is sent or
+            changed.
+          </T>
+        )
+      }
       onBack={onBack}
-      onSkip={onSkip}
+      onSkip={onNext}
       next={
-        <Button
-          size="sm-pill"
-          variant="inverse"
-          disabled={state === "starting"}
-          onClick={() => void start()}
-        >
-          {state === "failed" ? <T>Try again</T> : <T>Start learning</T>}
-        </Button>
+        !signedIn ? (
+          <Button size="sm-pill" variant="inverse" onClick={onSignIn}>
+            <T>Sign in</T>
+          </Button>
+        ) : (
+          <Button
+            size="sm-pill"
+            variant="inverse"
+            disabled={state === "starting"}
+            onClick={() => void start()}
+          >
+            {state === "failed" ? <T>Try again</T> : <T>Start learning</T>}
+          </Button>
+        )
       }
     >
       <ul className={LIST}>
-        {(result ? connectedApps(result) : []).map((app) => {
+        {apps.map((app) => {
           const { icon: AppIcon, name } = APPS[app];
           return (
             <li key={app} className={LIST_ROW}>
@@ -938,15 +912,15 @@ function LearnStep({
   );
 }
 
-/** Asks for learning to start, or start over, and says whether it did. */
+/** Asks for learning to start, or start over once more apps are connected, and says whether it did. */
 function useGetToKnow(environmentId: EnvironmentId | null) {
   const getToKnow = useAtomCommand(serverEnvironment.contextGetToKnow, {
     label: "get to know the user",
     ...QUIET,
   });
-  return async (retry: boolean) => {
+  return async () => {
     if (environmentId === null) return false;
-    const asked = await getToKnow({ environmentId, input: retry ? { retry } : {} });
+    const asked = await getToKnow({ environmentId, input: { retry: true } });
     return (
       asked._tag === "Success" && asked.value.startedAt !== null && asked.value.failed !== true
     );
@@ -1005,21 +979,15 @@ export function ContextSetup({
   const options = setupProviders(providers ?? [], policy, current);
   const running = mainChatOption(options, current);
   const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
-  const [{ at, picked = null }, setProgress] = useSetupProgress(environmentId);
-  // They went back to the sign-in after it was done.
-  const [revisiting, setRevisiting] = useState(false);
+  const [progress, setProgress] = useSetupProgress(environmentId);
+  const { at, detour, picked = null } = progress;
+  const step = currentStep(progress);
   const [refused, setRefused] = useState(false);
   const moveMainChat = useMoveMainChat(mainChat);
   // Known only once connected, which can be after the saved providers show. A move fails before that.
   const canMove = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const moveDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const check = useConnectorCheck(environmentId);
-  const goTo = (next: ContextSetupProgress["at"]) => {
-    setRevisiting(false);
-    setRefused(false);
-    setProgress(({ picked: _, ...progress }) => ({ ...progress, at: next }));
-  };
-  const connectable = running !== undefined && running.service !== null;
 
   const result = check.data;
   const staleKey =
@@ -1036,28 +1004,29 @@ export function ContextSetup({
     recheckStale();
   }, [staleKey, isPending]);
 
-  const signingIn = signIn !== "ready" || picked !== null || revisiting;
+  // Reopened only because the provider was signed out, and it no longer is.
+  const signedBackIn =
+    detour !== undefined && step === "sign_in" && signIn === "ready" && picked === null;
   // A chat that was used before this existed is left alone.
-  const shown =
-    at === "new" ? !loading && runs.length === 0 : at === "sign_in" ? signingIn : at !== "done";
+  const shown = at === "new" ? !loading && runs.length === 0 : !signedBackIn;
   const ready = options.find(
     ({ provider }) => provider.instanceId === picked && isProviderUsable(provider),
   )?.provider;
   const signedInAs =
     current === null || !(canMove || moveDenied)
       ? null
-      : (ready?.instanceId ?? (at === "sign_in" && !signingIn ? current : null));
+      : (ready?.instanceId ?? (signedBackIn ? current : null));
   const move = useEffectEvent(
     async () => ready === undefined || ready.instanceId === current || (await moveMainChat(ready)),
   );
   const settle = useEffectEvent((moved: boolean, to: ProviderInstanceId | undefined) => {
     setRefused(!moved);
-    if (moved) setRevisiting(false);
-    setProgress((progress) => {
+    setProgress((now) => {
       // Something else was picked in the meantime.
-      if (progress.picked !== to) return progress;
-      const { picked: _, ...rest } = progress;
-      return moved && rest.at === "sign_in" ? { ...rest, at: "done" } : rest;
+      if (now.picked !== to) return now;
+      if (moved) return moveFrom(now, "sign_in", 1);
+      const { picked: _, ...rest } = now;
+      return rest;
     });
   });
   const readyId = ready?.instanceId;
@@ -1065,10 +1034,14 @@ export function ContextSetup({
   useEffect(() => {
     if (signedInAs !== null) void move().then((moved) => settle(moved, readyId));
   }, [signedInAs, readyId]);
-  if (!shown) return null;
+  if (!shown || step === "done") return null;
 
-  const finish = () => goTo("done");
-  const step: SetupStep = signingIn ? "sign_in" : at === "learn" ? "learn" : "apps";
+  const steps = detour ?? STEP_IDS;
+  const go = (offset: 1 | -1) => () => {
+    setRefused(false);
+    setProgress((now) => moveFrom(now, step, offset));
+  };
+  const { Screen } = SETUP_STEPS[STEP_IDS.indexOf(step)]!;
   return (
     <section
       data-context-setup
@@ -1079,56 +1052,32 @@ export function ContextSetup({
       )}
     >
       <div className="mx-auto w-full max-w-lg animate-step-in px-6 pt-28 pb-10 text-sm leading-5.5 text-foreground motion-reduce:animate-none">
-        {at === "sign_in" ? null : <SetupProgressBar step={step} />}
+        {steps.length > 1 ? <SetupProgressBar step={step} steps={steps} /> : null}
         {signIn === "checking" && picked === null ? (
           <BusyLine>
             <T>Checking your sign-in…</T>
           </BusyLine>
-        ) : step === "sign_in" ? (
-          <SignInStep
+        ) : (
+          <Screen
+            key={step}
             environmentId={environmentId}
             options={options}
             running={running}
             picked={picked}
             refused={refused}
+            check={check}
             onPick={(instanceId) => {
-              // From here on setup stays, even if Context starts something in the chat by itself.
-              const next = at === "new" ? "apps" : at;
               setRefused(false);
-              setProgress(({ picked: _, ...progress }) => ({
-                ...progress,
-                at: next,
+              // From here on setup stays, even if Context starts something in the chat by itself.
+              setProgress(({ picked: _, ...now }) => ({
+                ...now,
+                at: "sign_in",
                 ...(instanceId === null ? {} : { picked: instanceId }),
               }));
             }}
-            onSkip={finish}
-            onNext={() => goTo(at === "new" ? "apps" : at)}
-          />
-        ) : step === "apps" ? (
-          <AppsStep
-            connectable={connectable}
-            check={check}
-            onBack={() => setRevisiting(true)}
-            onNext={() => {
-              const learnable = result !== null && connectedApps(result).length > 0;
-              if (learnable && !hasLearned(runs)) goTo("learn");
-              else finish();
-            }}
-          />
-        ) : (
-          <LearnStep
-            environmentId={environmentId}
-            result={result}
-            onBack={() => goTo("apps")}
-            onSkip={finish}
-            onStarted={() =>
-              // The answer can come after they went back, and then it changes nothing here.
-              setProgress((progress) =>
-                progress.at === "learn" && progress.picked === undefined
-                  ? { ...progress, at: "done" }
-                  : progress,
-              )
-            }
+            onSignIn={() => setProgress(({ detour: _, ...now }) => ({ ...now, at: "sign_in" }))}
+            onBack={step === FIRST_STEP ? undefined : go(-1)}
+            onNext={go(1)}
           />
         )}
       </div>
@@ -1231,7 +1180,12 @@ export function useContextSetupNote(
       <SetupNote
         action={gt`Sign in`}
         onAction={() =>
-          setProgress((now) => ({ ...now, at: runs.length > 0 ? "sign_in" : "apps" }))
+          setProgress((now) => ({
+            ...now,
+            at: "sign_in",
+            // A chat already in use only needs the sign-in, not the rest of setup.
+            ...(runs.length > 0 ? { detour: ["sign_in"] } : {}),
+          }))
         }
       >
         <T>You're not signed in</T>
@@ -1251,7 +1205,7 @@ export function useContextSetupNote(
         action={gt`Try again`}
         onAction={() => {
           setRetried(attempt);
-          void getToKnow(true).then((started) => {
+          void getToKnow().then((started) => {
             if (!started) setRetried(0);
           });
         }}
@@ -1266,7 +1220,7 @@ export function useContextSetupNote(
   return (
     <SetupNote
       action={gt`Connect`}
-      onAction={() => setProgress((now) => ({ ...now, at: "apps" }))}
+      onAction={() => setProgress((now) => ({ ...now, at: "apps", detour: ["apps", "learn"] }))}
       hideLabel={gt`Hide this reminder`}
       onHide={() => setProgress((now) => ({ ...now, reminderHidden: true }))}
     >

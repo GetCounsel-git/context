@@ -31,30 +31,9 @@ import { CONTEXT_SETUP_APPS } from "@t3tools/shared/contextConnectorPages";
 import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { desktopMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
-import * as Schema from "effect/Schema";
 
 import { getOnboardingProviderState } from "../../onboarding/providerReadiness.logic";
 import { DEV_REPLAY_INSTANCE_ID } from "../../onboarding/welcomePage.logic";
-
-export type SetupStep = "sign_in" | "apps" | "learn";
-
-/** Only what the user chose. Everything else is read from the account and the thread. */
-export const ContextSetupProgress = Schema.Struct({
-  /**
-   * Where setup is. `new` shows it to a chat nobody has used yet, and `sign_in` shows only that step,
-   * for a chat whose provider was signed out.
-   */
-  at: Schema.Literals(["new", "sign_in", "apps", "learn", "done"]),
-  /** The provider picked to run the main chat, until it does. Its setup can lead to Settings. */
-  picked: Schema.optionalKey(Schema.String),
-  /** The one-line note that email isn't connected was closed. */
-  reminderHidden: Schema.Boolean,
-  /** The attempt at learning whose failure was put off. */
-  learningPutOffAttempt: Schema.optionalKey(Schema.Int),
-});
-export type ContextSetupProgress = typeof ContextSetupProgress.Type;
-
-export const NEW_SETUP_PROGRESS: ContextSetupProgress = { at: "new", reminderHidden: false };
 
 /** An API key or another cloud can be ready without reporting a sign-in. */
 export const isProviderUsable = (provider: ServerProvider) =>
@@ -268,10 +247,6 @@ const learningAttempt = (messageId: string): number | null => {
   const attempt = Number(messageId.slice(LEARNING_MESSAGE_ID.length + 1));
   return Number.isInteger(attempt) ? attempt : null;
 };
-
-/** Learning was asked for before, however it went. */
-export const hasLearned = (runs: ReadonlyArray<OrchestrationV2Run>) =>
-  runs.some((run) => learningAttempt(run.userMessageId) !== null);
 
 const wasStopped = (status: string) =>
   status === "interrupted" || status === "cancelled" || status === "rolled_back";
