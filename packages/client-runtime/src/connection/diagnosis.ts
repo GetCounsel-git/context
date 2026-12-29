@@ -520,9 +520,13 @@ export function presentConnectionDiagnosis(
 const HOP_MARK = { ok: "ok", failed: "FAILED", unchecked: "not checked" } as const;
 
 /** One plain-text block for bug reports. */
-export function connectionDiagnosisText(hostLabel: string, diagnosis: ConnectionDiagnosis): string {
+export function connectionDiagnosisText(
+  hostLabel: string,
+  diagnosis: ConnectionDiagnosis,
+  appName = "T3 Code",
+): string {
   return [
-    `T3 Code connection to ${hostLabel}: ${diagnosis.headline}`,
+    `${appName} connection to ${hostLabel}: ${diagnosis.headline}`,
     "",
     ...diagnosis.hops.map((hop) => `${hop.label}: ${HOP_MARK[hop.result]}`),
     "",

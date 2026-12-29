@@ -5,16 +5,13 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { T, useGT } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { presetModelSelection, recommendContextModels } from "../chat/contextConnect.logic";
 import { ContextModelPicker, useSaveContextModels } from "../chat/contextModels";
-import {
-  presetModelSelection,
-  recommendContextModels,
-  type SetupProvider,
-} from "../chat/contextConnect.logic";
-import { InlineButton } from "../ui/button";
+import { SetupScreen, type SetupStepProps } from "../chat/ContextSetupScreen";
+import { Button, InlineButton } from "../ui/button";
 
 const modelName = (
   providers: ReadonlyArray<ServerProvider>,
@@ -70,24 +67,15 @@ function ModelRow({
   );
 }
 
-/**
- * The page's words, its rows, and what its Continue does. Null while no signed-in provider has a
- * model to offer.
- */
-export function useDefaultModelsPage({
+/** The models to run on. They come filled in, so there is nothing to skip when signed in. */
+export function DefaultModelsStep({
   environmentId,
   options,
   running,
-}: {
-  environmentId: EnvironmentId;
-  options: ReadonlyArray<SetupProvider>;
-  /** What the main chat runs on now. */
-  running: SetupProvider | undefined;
-}): {
-  readonly line: string;
-  readonly rows: ReactNode;
-  readonly save: () => Promise<boolean>;
-} | null {
+  onBack,
+  onSignIn,
+  onNext,
+}: SetupStepProps) {
   const gt = useGT();
   const saved = useEnvironmentSettings(
     environmentId,
@@ -101,8 +89,23 @@ export function useDefaultModelsPage({
   const [picked, setPicked] = useState<{ coordinator?: ModelSelection; worker?: ModelSelection }>(
     {},
   );
+  const [saving, setSaving] = useState(false);
   const recommendation = recommendContextModels(options);
-  if (recommendation === null) return null;
+  if (recommendation === null) {
+    return (
+      <SetupScreen
+        title={gt`Choose my models`}
+        line={<T>Sign in first, so I have something to run on.</T>}
+        onBack={onBack}
+        onSkip={onNext}
+        next={
+          <Button size="sm-pill" variant="inverse" onClick={onSignIn}>
+            <T>Sign in</T>
+          </Button>
+        }
+      />
+    );
+  }
 
   const providers = options.map(({ provider }) => provider);
   // Apps are connected through the provider the main chat runs on, so a provider chosen on the
@@ -119,9 +122,27 @@ export function useDefaultModelsPage({
     option.service === "claude"
       ? gt`I recommend ${{ model: best }} for both. You can change this in Settings anytime.`
       : gt`Claude isn't connected, so I recommend ${{ model: best }} from ${{ provider: option.name }}. You can change this in Settings anytime.`;
-  return {
-    line,
-    rows: (
+  const next = async () => {
+    setSaving(true);
+    const ok = await saveModels(environmentId, {
+      coordinatorModelSelection: coordinator,
+      workerModelSelection: worker,
+    });
+    setSaving(false);
+    if (ok) onNext();
+  };
+
+  return (
+    <SetupScreen
+      title={gt`Choose my models`}
+      line={line}
+      onBack={onBack}
+      next={
+        <Button size="sm-pill" variant="inverse" disabled={saving} onClick={() => void next()}>
+          <T>Continue</T>
+        </Button>
+      }
+    >
       <ul className="divide-y divide-border/60">
         <ModelRow
           environmentId={environmentId}
@@ -142,11 +163,6 @@ export function useDefaultModelsPage({
           onChange={(selection) => setPicked((now) => ({ ...now, worker: selection }))}
         />
       </ul>
-    ),
-    save: () =>
-      saveModels(environmentId, {
-        coordinatorModelSelection: coordinator,
-        workerModelSelection: worker,
-      }),
-  };
+    </SetupScreen>
+  );
 }
