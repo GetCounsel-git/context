@@ -13,7 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 
-import { APP_VERSION } from "~/branding";
+import { APP_BASE_NAME, APP_VERSION } from "~/branding";
 import { environmentCatalog } from "~/connection/catalog";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
@@ -226,7 +226,7 @@ export function ConnectionDiagnosisPanel({
           size="xs"
           variant="outline"
           onClick={() => {
-            const text = connectionDiagnosisText(hostLabel, diagnosis);
+            const text = connectionDiagnosisText(hostLabel, diagnosis, APP_BASE_NAME);
             copyToClipboard(text, undefined);
           }}
         >

@@ -5,15 +5,12 @@
  *
  * @module DesktopUpdatePolicy
  */
-import {
-  managedUpdatesMessage,
-  type ManagedPolicyDocument,
-  type ManagedUpdatesMode,
-} from "@t3tools/contracts/managedPolicy";
+import type { ManagedPolicyDocument, ManagedUpdatesMode } from "@t3tools/contracts/managedPolicy";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { DESKTOP_BRAND } from "../app/DesktopBrand.ts";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 
@@ -43,7 +40,7 @@ function resolveUpdatePolicy(document: ManagedPolicyDocument | undefined): Updat
     mode: updates.mode,
     feedUrl: updates.feedUrl,
     allowNightly: updates.allowNightly ?? true,
-    message: managedUpdatesMessage(document.organization),
+    message: `${document.organization} manages ${DESKTOP_BRAND.baseName} updates.`,
   };
 }
 

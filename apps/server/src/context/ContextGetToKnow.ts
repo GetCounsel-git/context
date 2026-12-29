@@ -2,8 +2,9 @@
  * Desktop only: starts the post-onboarding learning flow when the user consents in onboarding
  * (or retries after a failed attempt). Runs a fast provider-matched "Quick first look" worker
  * (recent Claude Code / Codex projects + git state first, falling back to this week's mail &
- * calendar) in parallel with the unchanged 90-day `get-to-know-user` deep run. Progress and
- * completion are derived directly from the thread's live orchestration projection on the client.
+ * calendar) in parallel with the unchanged 90-day `get-to-know-user` deep run, including when
+ * no apps are connected yet. Progress and completion are derived directly from the thread's live
+ * orchestration projection on the client, without polling.
  */
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -46,7 +47,8 @@ const MESSAGE_ID = "context-get-to-know";
 
 const OPENING =
   "Hi, I'm Context. I'm taking a quick first look at what you've been working on, and I'll keep learning how you work in the background. Tell me anything on your plate right now, or give me a minute or two.";
-const OPENING_AGAIN = "I'm trying again now. I'll come back shortly with a quick first look and what I'd build for you first.";
+const OPENING_AGAIN =
+  "I'm trying again now. I'll come back shortly with a quick first look and what I'd build for you first.";
 
 const formatFastTargetInstruction = (target: FirstLookFastModelTarget | null): string =>
   target === null
@@ -64,7 +66,7 @@ export interface GetToKnowMessageOptions {
 /** What the main chat is told. Its own instructions already cover delegating and reporting back. */
 export function getToKnowMessage(
   notesFolderOrOptions: string | GetToKnowMessageOptions,
-  legacyService?: ContextConnectorService,
+  legacyService?: ContextConnectorService | null,
   legacyOpening = OPENING,
 ): string {
   const options: GetToKnowMessageOptions =
@@ -83,17 +85,25 @@ export function getToKnowMessage(
 
   const firstLookBrief = hasProjects
     ? `Follow the \`first-look\` skill. Recent coding projects from this week were already found below; STOP there and do not read email, calendar, or chat.\\n\\n<recent_projects>\\n${snapshotBlock}\\n</recent_projects>`
-    : `Follow the \`first-look\` skill. No recent coding projects from this week were found locally, so fall back to this week's email and calendar only.`;
+    : options.service !== null
+      ? `Follow the \`first-look\` skill. No recent coding projects from this week were found locally, so fall back to this week's email and calendar only.`
+      : `Follow the \`first-look\` skill. No recent coding projects from this week were found locally and no cloud apps are connected, so return the short empty-fallback greeting asking what they are working on this week.`;
 
-  const deepWorkerStep =
+  const deepModelInstruction = `${
     options.service === null
-      ? ""
-      : `\n3. In parallel, delegate a second worker with \`delegate_task\` using the same \`sourceMessageRef\`. Title: "Learning how you work". Use a ${options.service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${options.service === "chatgpt" ? "ChatGPT" : "Claude"}, with high reasoning${options.service === "chatgpt" ? " (option `reasoningEffort`)" : ""}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${options.notesFolder}".`;
+      ? "Use"
+      : `Use a ${options.service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${options.service === "chatgpt" ? "ChatGPT" : "Claude"}, with`
+  } high reasoning${options.service === "chatgpt" ? " (option `reasoningEffort`)" : ""}`;
 
-  const deepReportInstructions =
-    options.service === null
-      ? ""
-      : `
+  return `<inbound_message channel="system">
+The user asked you to start learning how they work. Do these in order, then end your turn:
+1. Send exactly this with \`send_message\`: "${opening}"
+2. Delegate a fast first-look worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Quick first look". ${fastTargetLine} Brief: "${firstLookBrief.replaceAll('"', '\\"')}"
+3. In parallel, delegate a second worker with \`delegate_task\` using the same \`sourceMessageRef\`. Title: "Learning how you work". ${deepModelInstruction}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${options.notesFolder}".
+
+If \`delegate_task\` rejects a call, fix what it names and call it again. If no worker will start, or a worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
+
+When "Quick first look" comes back, send its message straight to the main chat (without \`replyToRef\`) right away so the user doesn't wait for the deeper run. Keep it concise, accurate to the worker's facts, and skip anything the user already brought up.
 
 When "Learning how you work" comes back later, send these messages in your own words (skipping anything the user already told you in the meantime).
 
@@ -109,16 +119,7 @@ In all of them, talk about work you'd take on for good, and lead with what gets 
 
 Don't schedule anything before they say yes. When they pick one, set it up.
 
-When they confirm or correct your read, that is them telling you, so save it to memory.`;
-
-  return `<inbound_message channel="system">
-The user asked you to start learning how they work. Do these in order, then end your turn:
-1. Send exactly this with \`send_message\`: "${opening}"
-2. Delegate a fast first-look worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Quick first look". ${fastTargetLine} Brief: "${firstLookBrief.replaceAll('"', '\\"')}"${deepWorkerStep}
-
-If \`delegate_task\` rejects a call, fix what it names and call it again. If no worker will start, or a worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
-
-When "Quick first look" comes back, send its message straight to the main chat (without \`replyToRef\`) right away so the user doesn't wait for the deeper run. Keep it concise, accurate to the worker's facts, and skip anything the user already brought up.${deepReportInstructions}
+When they confirm or correct your read, that is them telling you, so save it to memory.
 </inbound_message>`;
 }
 
@@ -195,9 +196,6 @@ export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* 
         ],
         { concurrency: "unbounded" },
       );
-      if (service === null && !hasRecentFirstLookProjects(firstLookSnapshot)) {
-        return { startedAt: null };
-      }
       const instances = settings ? deriveProviderInstanceConfigMap(settings) : {};
       const driver = instances[shell.modelSelection.instanceId]?.driver;
       const fastModel = resolveFirstLookFastModel(driver, shell.modelSelection.instanceId);
