@@ -134,6 +134,25 @@ export function mainChatSignIn(
 }
 
 /**
+ * The signed-in provider whose apps Context can connect: the main chat's own if it has apps,
+ * otherwise the first signed-in provider that does (Claude, then ChatGPT).
+ */
+export const appsProvider = (
+  options: ReadonlyArray<SetupProvider>,
+  running: SetupProvider | undefined,
+): SetupProvider | undefined =>
+  running !== undefined && running.service !== null && isProviderUsable(running.provider)
+    ? running
+    : options.find(({ service, provider }) => service !== null && isProviderUsable(provider));
+
+/** Whether an enabled Claude or ChatGPT provider is still running its first status check. */
+export const isAppsProviderChecking = (options: ReadonlyArray<SetupProvider>): boolean =>
+  options.some(
+    ({ service, provider }) =>
+      service !== null && provider.enabled && isProviderCheckPending(provider),
+  );
+
+/**
  * The model from `presets` for this provider, or its own default when the account doesn't have that
  * one. Null if it has none to offer.
  */

@@ -79,11 +79,13 @@ import {
   useRecheckOnFocus,
 } from "./ContextConnectChat";
 import {
+  appsProvider,
   appStatus,
   connectedApps,
   type ContextConnectApp,
   deriveLearningStatus,
   hasLearningAttempt,
+  isAppsProviderChecking,
   isMailMissing,
   isProviderUsable,
   type LearningFailureReason,
@@ -784,25 +786,28 @@ function SignInStep({
 }
 
 /** The apps this account can connect. Any of them will do, so none has to come before another. */
-function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
+function AppsStep({ options, running, check, onBack, onNext }: SetupStepProps) {
   const gt = useGT();
   const signedIn = running !== undefined && isProviderUsable(running.provider);
-  const connectable = signedIn && running.service !== null;
+  const connector = appsProvider(options, running);
+  const checkingProviders = connector === undefined && isAppsProviderChecking(options);
+  const connectable = connector !== undefined;
   const result = check.data;
   const statusOf = (app: ContextConnectApp) => (result ? appStatus(result, app) : "unknown");
   const { waitingFor, open, ...opened } = useOpenConnector(statusOf, check);
   const problemWith = useConnectProblem(result);
   useRecheckOnFocus(connectable, check.recheck);
-  const listed = result?.state === "listed" || result?.state === "empty";
+  const listed = connectable && (result?.state === "listed" || result?.state === "empty");
   const noAccount = connectable && result?.state === "no_account";
-  const nothingToConnect = !connectable || noAccount;
-  const anyConnected = result !== null && connectedApps(result).length > 0;
-  const service = SERVICE_NAMES[result?.service ?? "claude"];
+  const unavailable = !connectable && !checkingProviders;
+  const nothingToConnect = unavailable || noAccount;
+  const anyConnected = connectable && result !== null && connectedApps(result).length > 0;
+  const service = SERVICE_NAMES[result?.service ?? connector?.service ?? "claude"];
   return (
     <SetupScreen
       title={gt`Connect your apps`}
       line={
-        !connectable
+        unavailable
           ? gt`Apps need Claude or ChatGPT.`
           : noAccount
             ? gt`Apps need a ${{ service }} account. You're using an API key.`
@@ -839,7 +844,7 @@ function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
             );
           })}
         </ul>
-      ) : check.isPending || (result === null && !check.failed) ? (
+      ) : checkingProviders || check.isPending || (result === null && !check.failed) ? (
         <BusyLine>
           <T>Checking your apps…</T>
         </BusyLine>
@@ -937,6 +942,7 @@ export function ContextSetup({
   const current = useMainChatProvider(mainChat);
   const options = setupProviders(providers ?? [], policy, current);
   const running = mainChatOption(options, current);
+  const connector = appsProvider(options, running);
   const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
   const [progress, setProgress] = useSetupProgress(environmentId);
   const { at, detour, picked = null } = progress;
@@ -947,14 +953,14 @@ export function ContextSetup({
   // Known only once connected, which can be after the saved providers show. A move fails before that.
   const canMove = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const moveDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const check = useConnectorCheck(environmentId);
+  const check = useConnectorCheck(environmentId, connector?.provider.instanceId ?? null);
 
   const result = check.data;
   const anyConnected = result !== null && connectedApps(result).length > 0;
   const learningAttempted = hasLearningAttempt(runs);
   const staleKey =
-    result !== null && running !== undefined && isStale(result, running)
-      ? `${running.provider.instanceId}:${running.provider.auth.email ?? ""}`
+    result !== null && connector !== undefined && isStale(result, connector)
+      ? `${connector.provider.instanceId}:${connector.provider.auth.email ?? ""}`
       : null;
   const recheckedRef = useRef<string | null>(null);
   const recheckStale = useEffectEvent(check.recheck);
@@ -1157,11 +1163,11 @@ export function useContextSetupNote(
   );
   const policy = useManagedPolicy(environmentId);
   const current = useMainChatProvider(mainChat);
-  const signIn =
-    providers === null
-      ? "checking"
-      : mainChatSignIn(setupProviders(providers, policy, current), current);
-  const result = useConnectorCheck(environmentId).data;
+  const options = setupProviders(providers ?? [], policy, current);
+  const running = mainChatOption(options, current);
+  const connector = appsProvider(options, running);
+  const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
+  const result = useConnectorCheck(environmentId, connector?.provider.instanceId ?? null).data;
   const [progress, setProgress] = useSetupProgress(environmentId);
   const getToKnow = useGetToKnow(environmentId);
   const [retried, setRetried] = useState(0);
