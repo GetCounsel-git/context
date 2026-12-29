@@ -40,10 +40,11 @@ const STARTED_KEY = "get_to_know_started_at";
 /** Its first message is this, and each retry's adds a number. */
 const MESSAGE_ID = "context-get-to-know";
 
+/** Kept identical to ThreadTimeline's main-chat empty state so the hand-off doesn't change text. */
 const OPENING =
-  "Hi, I'm Context. I'm taking a quick first look at what you've been working on, and I'll keep learning how you work in the background. Tell me anything on your plate right now, or give me a minute or two.";
+  "Hi, I'm Context. Welcome! I'm taking a quick look at what you've been working on and will be right back with a few ways I can help. Feel free to jump in anytime.";
 const OPENING_AGAIN =
-  "I'm trying again now. I'll come back shortly with a quick first look and what I'd build for you first.";
+  "I'm taking another look at what you've been working on now, and I'll be right back with a few ways I can help.";
 
 const formatFastTargetInstruction = (target: FirstLookFastModelTarget | null): string =>
   target === null
@@ -82,7 +83,7 @@ export function getToKnowMessage(
     ? `Follow the \`first-look\` skill. Recent coding projects from this week were already found below; STOP there and do not read email, calendar, or chat.\\n\\n<recent_projects>\\n${snapshotBlock}\\n</recent_projects>`
     : options.service !== null
       ? `Follow the \`first-look\` skill. No recent coding projects from this week were found locally, so fall back to this week's email and calendar only.`
-      : `Follow the \`first-look\` skill. No recent coding projects from this week were found locally and no cloud apps are connected, so return the short empty-fallback greeting asking what they are working on this week.`;
+      : `Follow the \`first-look\` skill. No recent coding projects from this week were found locally and no apps are connected yet, so return a short, warm welcome message asking what they are working on this week.`;
 
   const deepModelInstruction = `${
     options.service === null
@@ -91,16 +92,18 @@ export function getToKnowMessage(
   } high reasoning${options.service === "chatgpt" ? " (option `reasoningEffort`)" : ""}`;
 
   return `<inbound_message channel="system">
-The user asked you to start learning how they work. Do these in order, then end your turn:
+The user just finished onboarding and has not sent a message yet. Do these in order, then end your turn:
 1. Send exactly this with \`send_message\`: "${opening}"
 2. Delegate a fast first-look worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Quick first look". ${fastTargetLine} Brief: "${firstLookBrief.replaceAll('"', '\\"')}"
 3. In parallel, delegate a second worker with \`delegate_task\` using the same \`sourceMessageRef\`. Title: "Learning how you work". ${deepModelInstruction}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${options.notesFolder}".
 
 If \`delegate_task\` rejects a call, fix what it names and call it again. If no worker will start, or a worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
 
-When "Quick first look" comes back, send its message straight to the main chat (without \`replyToRef\`) right away so the user doesn't wait for the deeper run. Keep it concise, accurate to the worker's facts, and skip anything the user already brought up.
+For every message you send from these two workers while the user still hasn't sent a message: sound warm and welcoming, like a first hello. Keep it short and plain, with no internal jargon. Never thank the user or imply they asked for or said something (no "Thanks", "Got it", "Sure", or "As you asked").
 
-When "Learning how you work" comes back later, send these messages in your own words (skipping anything the user already told you in the meantime).
+When "Quick first look" comes back, send its message straight to the main chat (without \`replyToRef\`) right away so the user doesn't wait for the deeper run. Keep it warm, concise, accurate to the worker's facts, and skip anything the user already brought up.
+
+When "Learning how you work" comes back later, send these messages in your own words (skipping anything the user already told you in the meantime). If the worker found too little to add anything new (for example, when no apps are connected yet) and "Quick first look" already welcomed them, stay quiet instead of repeating yourself.
 
 First, the full story, with that same \`ref\` as \`replyToRef\` so it stays in that thread. In this order:
 1. What you understand about their work, in two or three sentences: what they do, who they do it with and what they're after. It's your read of it, for them to correct.
@@ -108,9 +111,9 @@ First, the full story, with that same \`ref\` as \`replyToRef\` so it stays in t
 3. The other ideas, numbered, one line each.
 4. Only if the worker found something that can't wait: who is waiting, and what you could do about it.
 
-Then the offer, without \`replyToRef\`, so it lands in the main chat. Keep it under 60 words: the systems worth having, at most three, numbered, each a short line on what gets done for them, the one you already ran first, then ask which they want set up. No summary of them, no findings, no attachments. If none is worth it, ask what they spend most of their week on instead.
+Then the offer, without \`replyToRef\`, so it lands in the main chat. Keep it under 60 words: the systems worth having, at most three, numbered, each a short line on what gets done for them, the one you already ran first, then ask which they want set up. No summary of them, no findings, no attachments. If none is worth it, ask warmly what they spend most of their week on instead.
 
-In all of them, talk about work you'd take on for good, and lead with what gets done, not with what you'd notify them about. Don't quote private messages back at them. Keep every date and number exactly as the worker gave it. Write lists as Markdown, each item on its own line starting with \`-\` or \`1.\`, never \`•\`. If the worker found too little to be useful, say so plainly.
+In all of them, talk about work you'd take on for good, and lead with what gets done, not with what you'd notify them about. Don't quote private messages back at them. Keep every date and number exactly as the worker gave it. Write lists as Markdown, each item on its own line starting with \`-\` or \`1.\`, never \`•\`. If the worker found too little to be useful and you haven't already welcomed them, say so warmly and ask what they're working on.
 
 Don't schedule anything before they say yes. When they pick one, set it up.
 

@@ -4129,7 +4129,6 @@
   "518ab3d00c796a64": "Resultado de búsqueda",
   "518bcedca1107e81": "Fijar proyecto",
   "51922e4821d3a5fd": ["Iniciando servidores MCP de ", ["provider"]],
-  "519530f7d79f3481": "Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're working on, or wait a moment while I take a quick first look.",
   "51963f5d0bd9ccdf": [
     ["status", "select", { "completed": "Listó los servidores MCP", "declined": "Se rechazó listar los servidores MCP", "failed": "No se pudieron listar los servidores MCP", "inProgress": "Listando servidores MCP", "other": "Listando servidores MCP", "stopped": "Se detuvo el listado de servidores MCP" }]
   ],
@@ -4386,6 +4385,7 @@
   "569646fa8c570d95": "apilado dividido en paralelo unificado en línea vista",
   "5698a24295f0b108": [{ "t": "RedactedLogin", "i": 1 }, " ", { "t": "span", "i": 2, "c": ["no se puede usar: ", { "i": 3, "v": "v" }] }],
   "56a3cb02e961194c": "Aún no hay subagentes",
+  "c89ed6b6987517f0": "Hola, soy Context. ¡Te doy la bienvenida! Voy a echar un vistazo rápido a lo que has estado haciendo y vuelvo enseguida con algunas formas en las que puedo ayudarte. Puedes escribirme cuando quieras.",
   "56aab9a5adf8bd92": "No se pudieron cargar las solicitudes de equipos:",
   "56b08973f1be2a25": "Comentarios enviados a OpenAI",
   "56bee13ecd65205d": "Guardado de forma segura, nunca se muestra al agente",

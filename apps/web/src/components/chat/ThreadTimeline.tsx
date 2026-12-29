@@ -670,8 +670,8 @@ export function ThreadTimeline({
       <div className="flex max-w-md flex-col items-center gap-3 text-center">
         <p className="text-sm text-foreground">
           <T>
-            Hi, I'm Context. I'll handle background work for you while we talk. Tell me what you're
-            working on, or wait a moment while I take a quick first look.
+            Hi, I'm Context. Welcome! I'm taking a quick look at what you've been working on and
+            will be right back with a few ways I can help. Feel free to jump in anytime.
           </T>
         </p>
         {setupNote}
