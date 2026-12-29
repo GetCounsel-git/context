@@ -1,8 +1,8 @@
 /**
  * Setup for Context's main chat: its own screens in place of the chat, one step at a time. Sign in to
- * a provider, connect the apps work lives in, then let Context learn how they work. Every step
- * can be skipped, and what is still missing is one quiet line in the chat. All of it is only drawn
- * here: it costs no usage, and the model never sees it.
+ * a provider, connect the apps work lives in, choose the models, then let Context learn how they
+ * work. Every step can be skipped or continued as it is, and what is still missing is one quiet line
+ * in the chat. All of it is only drawn here: it costs no usage, and the model never sees it.
  */
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
@@ -18,7 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { managedInstanceLocks } from "@t3tools/client-runtime/provider-instance-settings";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
@@ -27,10 +27,12 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
+import {
+  readEnvironmentSettings,
+  usePersistEnvironmentProviderInstanceMutation,
+} from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import {
   agentSetupSteps,
@@ -50,6 +52,7 @@ import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/sess
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { useDefaultModelsPage } from "../onboarding/ContextDefaultModels";
 import { CodeForm, useWelcomeSetup, type WelcomeSetup } from "../onboarding/WelcomeAgentSetup";
 import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
@@ -73,7 +76,6 @@ import {
   connectedApps,
   type ContextConnectApp,
   ContextSetupProgress,
-  coordinatorModelSelection,
   deriveLearningStatus,
   hasLearned,
   isMailMissing,
@@ -84,18 +86,20 @@ import {
   mainChatSignIn,
   NEW_SETUP_PROGRESS,
   offeredApps,
+  presetModelSelection,
   setupApp,
   type SetupProvider,
   setupProviders,
   type SetupStep,
 } from "./contextConnect.logic";
+import { releaseMainChatPick, useSaveContextModels } from "./contextModels";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-const STEPS: ReadonlyArray<SetupStep> = ["sign_in", "apps", "learn"];
+const STEPS: ReadonlyArray<SetupStep> = ["sign_in", "apps", "default_models", "learn"];
 
 /** So the keyboard and screen readers follow from one screen to the next. */
 const focusOnMount = (heading: HTMLElement | null) => heading?.focus({ preventScroll: true });
@@ -878,6 +882,37 @@ function AppsStep({
   );
 }
 
+/** The models to run on. They come filled in, so there is nothing to skip. */
+function DefaultModelsStep({
+  onBack,
+  onNext,
+  ...input
+}: Parameters<typeof useDefaultModelsPage>[0] & { onBack: () => void; onNext: () => void }) {
+  const gt = useGT();
+  const page = useDefaultModelsPage(input);
+  const [saving, setSaving] = useState(false);
+  const next = async () => {
+    setSaving(true);
+    const saved = page === null || (await page.save());
+    setSaving(false);
+    if (saved) onNext();
+  };
+  return (
+    <SetupScreen
+      title={gt`Choose my models`}
+      line={page?.line}
+      onBack={onBack}
+      next={
+        <Button size="sm-pill" variant="inverse" disabled={saving} onClick={() => void next()}>
+          <T>Continue</T>
+        </Button>
+      }
+    >
+      {page?.rows}
+    </SetupScreen>
+  );
+}
+
 /** Asks before anything is read. Once it starts, Context says so in the chat, where it reports back. */
 function LearnStep({
   environmentId,
@@ -967,19 +1002,18 @@ function useMoveMainChat(mainChat: ScopedThreadRef) {
     label: "switch the main chat's provider",
     ...QUIET,
   });
+  const saveModels = useSaveContextModels();
   return async (target: ServerProvider) => {
-    const modelSelection = coordinatorModelSelection(target);
+    const modelSelection = presetModelSelection(target, CONTEXT_COORDINATOR_MODELS);
     if (modelSelection === null) return false;
     const { environmentId, threadId } = mainChat;
     const result = await setModelSelection({ environmentId, input: { threadId, modelSelection } });
     if (result._tag !== "Success") return false;
-    // A model picked in the input would win over this one.
-    const store = useComposerDraftStore.getState();
-    const draft = store.draftsByThreadKey[scopedThreadKey(mainChat)];
-    const pick = draft?.activeProvider
-      ? draft.modelSelectionByProvider[draft.activeProvider]
-      : undefined;
-    if (pick !== undefined) store.releaseModelSelection(mainChat, pick);
+    // A saved choice would move the chat back.
+    if (readEnvironmentSettings(environmentId).coordinatorModelSelection !== null) {
+      return saveModels(environmentId, { coordinatorModelSelection: modelSelection });
+    }
+    releaseMainChatPick(environmentId);
     return true;
   };
 }
@@ -1068,7 +1102,16 @@ export function ContextSetup({
   if (!shown) return null;
 
   const finish = () => goTo("done");
-  const step: SetupStep = signingIn ? "sign_in" : at === "learn" ? "learn" : "apps";
+  const learnOrFinish = () => {
+    const learnable = result !== null && connectedApps(result).length > 0;
+    if (learnable && !hasLearned(runs)) goTo("learn");
+    else finish();
+  };
+  const step: SetupStep = signingIn
+    ? "sign_in"
+    : at === "default_models" || at === "learn"
+      ? at
+      : "apps";
   return (
     <section
       data-context-setup
@@ -1109,17 +1152,26 @@ export function ContextSetup({
             connectable={connectable}
             check={check}
             onBack={() => setRevisiting(true)}
-            onNext={() => {
-              const learnable = result !== null && connectedApps(result).length > 0;
-              if (learnable && !hasLearned(runs)) goTo("learn");
-              else finish();
-            }}
+            // Coming back for an app doesn't ask about the models again.
+            onNext={() =>
+              readEnvironmentSettings(environmentId).coordinatorModelSelection === null
+                ? goTo("default_models")
+                : learnOrFinish()
+            }
+          />
+        ) : step === "default_models" ? (
+          <DefaultModelsStep
+            environmentId={environmentId}
+            options={options}
+            running={running}
+            onBack={() => goTo("apps")}
+            onNext={learnOrFinish}
           />
         ) : (
           <LearnStep
             environmentId={environmentId}
             result={result}
-            onBack={() => goTo("apps")}
+            onBack={() => goTo("default_models")}
             onSkip={finish}
             onStarted={() =>
               // The answer can come after they went back, and then it changes nothing here.
