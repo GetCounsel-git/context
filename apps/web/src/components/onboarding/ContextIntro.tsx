@@ -9,16 +9,13 @@ import { CalendarClockIcon, CheckIcon, LoaderCircleIcon, SunriseIcon } from "luc
 import type { ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
-import { SetupScreen } from "../chat/ContextSetupScreen";
+import { SetupScreen, type SetupStepProps } from "../chat/ContextSetupScreen";
 import { AGENT_FILL } from "../chat/TimelineRowParts";
 import { AntigravityIcon, ClaudeAI, type Icon, OpenAI } from "../Icons";
 import { Button } from "../ui/button";
 import "./context-intro.css";
 
-interface IntroStepProps {
-  onBack: (() => void) | undefined;
-  onNext: () => void;
-}
+type IntroStepProps = Pick<SetupStepProps, "onBack" | "onNext">;
 
 /** There is nothing to do on these pages, so nothing to skip. */
 function IntroScreen({
