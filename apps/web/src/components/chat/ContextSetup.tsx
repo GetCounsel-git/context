@@ -50,6 +50,7 @@ import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/sess
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { HowItWorksStep, ProactivityStep } from "../onboarding/ContextIntro";
 import { CodeForm, useWelcomeSetup, type WelcomeSetup } from "../onboarding/WelcomeAgentSetup";
 import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
@@ -89,71 +90,14 @@ import {
   setupProviders,
   type SetupStep,
 } from "./contextConnect.logic";
+import { SetupScreen } from "./ContextSetupScreen";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-const STEPS: ReadonlyArray<SetupStep> = ["sign_in", "apps", "learn"];
-
-/** So the keyboard and screen readers follow from one screen to the next. */
-const focusOnMount = (heading: HTMLElement | null) => heading?.focus({ preventScroll: true });
-
-/**
- * One screen of setup: how far along it is, what it asks for, and the ways on from it. The buttons
- * keep their place from screen to screen, whatever is above them.
- */
-function SetupScreen({
-  icon,
-  title,
-  line,
-  onBack,
-  onSkip,
-  next,
-  children,
-}: {
-  icon?: ReactNode;
-  title: string;
-  line?: ReactNode;
-  onBack?: (() => void) | undefined;
-  onSkip?: (() => void) | undefined;
-  /** The one filled button. */
-  next?: ReactNode;
-  children?: ReactNode;
-}) {
-  return (
-    <>
-      <header>
-        <h1
-          key={title}
-          ref={focusOnMount}
-          tabIndex={-1}
-          className="flex items-center gap-2 text-lg font-semibold tracking-tight outline-none"
-        >
-          {icon}
-          {title}
-        </h1>
-        {line ? <p className="mt-0.5 text-pretty text-muted-foreground">{line}</p> : null}
-      </header>
-      <div className="mt-5 min-h-32">{children}</div>
-      <footer className="mt-6 -ms-2.5 flex items-center gap-1">
-        {onBack ? (
-          <Button size="sm-pill" variant="ghost-muted" onClick={onBack}>
-            <T>Back</T>
-          </Button>
-        ) : null}
-        <div className="flex-1" />
-        {onSkip ? (
-          <Button size="sm-pill" variant="ghost-muted" onClick={onSkip}>
-            <T>Skip</T>
-          </Button>
-        ) : null}
-        {next}
-      </footer>
-    </>
-  );
-}
+const STEPS: ReadonlyArray<SetupStep> = ["sign_in", "apps", "how_it_works", "proactivity", "learn"];
 
 function SetupProgressBar({ step }: { step: SetupStep }) {
   const gt = useGT();
@@ -1005,7 +949,7 @@ export function ContextSetup({
   const options = setupProviders(providers ?? [], policy, current);
   const running = mainChatOption(options, current);
   const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
-  const [{ at, picked = null }, setProgress] = useSetupProgress(environmentId);
+  const [{ at, picked = null, introSeen = false }, setProgress] = useSetupProgress(environmentId);
   // They went back to the sign-in after it was done.
   const [revisiting, setRevisiting] = useState(false);
   const [refused, setRefused] = useState(false);
@@ -1068,7 +1012,12 @@ export function ContextSetup({
   if (!shown) return null;
 
   const finish = () => goTo("done");
-  const step: SetupStep = signingIn ? "sign_in" : at === "learn" ? "learn" : "apps";
+  const learnOrFinish = () => {
+    const learnable = result !== null && connectedApps(result).length > 0;
+    if (learnable && !hasLearned(runs)) goTo("learn");
+    else finish();
+  };
+  const step: SetupStep = signingIn ? "sign_in" : at === "new" || at === "done" ? "apps" : at;
   return (
     <section
       data-context-setup
@@ -1109,17 +1058,23 @@ export function ContextSetup({
             connectable={connectable}
             check={check}
             onBack={() => setRevisiting(true)}
+            onNext={() => (introSeen ? learnOrFinish() : goTo("how_it_works"))}
+          />
+        ) : step === "how_it_works" ? (
+          <HowItWorksStep onBack={() => goTo("apps")} onNext={() => goTo("proactivity")} />
+        ) : step === "proactivity" ? (
+          <ProactivityStep
+            onBack={() => goTo("how_it_works")}
             onNext={() => {
-              const learnable = result !== null && connectedApps(result).length > 0;
-              if (learnable && !hasLearned(runs)) goTo("learn");
-              else finish();
+              learnOrFinish();
+              setProgress((progress) => ({ ...progress, introSeen: true }));
             }}
           />
         ) : (
           <LearnStep
             environmentId={environmentId}
             result={result}
-            onBack={() => goTo("apps")}
+            onBack={() => goTo("proactivity")}
             onSkip={finish}
             onStarted={() =>
               // The answer can come after they went back, and then it changes nothing here.
