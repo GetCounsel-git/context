@@ -34,12 +34,12 @@ const OPENING_AGAIN = "I'm trying again now. I'll come back with what I'd build 
 /** What the main chat is told. Its own instructions already cover delegating and reporting back. */
 export const getToKnowMessage = (
   notesFolder: string,
-  service: ContextConnectorService,
+  service: ContextConnectorService | null,
   opening = OPENING,
 ) => `<inbound_message channel="system">
 The user asked you to start learning how they work from their connected apps. Do these in order, then end your turn:
 1. Send exactly this with \`send_message\`: "${opening}"
-2. Delegate one worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Learning how you work". Use a ${service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${service === "chatgpt" ? "ChatGPT" : "Claude"}, with high reasoning${service === "chatgpt" ? " (option `reasoningEffort`)" : ""}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${notesFolder}".
+2. Delegate one worker with \`delegate_task\`. Pass the \`ref\` that message returned as \`sourceMessageRef\`, so the work shows under it. Title: "Learning how you work". ${service === null ? "Use" : `Use a ${service === "chatgpt" ? "Codex" : "Claude"} model, since their apps are connected through ${service === "chatgpt" ? "ChatGPT" : "Claude"}, with`} high reasoning${service === "chatgpt" ? " (option `reasoningEffort`)" : ""}. Brief: "Follow the \`get-to-know-user\` skill. Notes folder: ${notesFolder}".
 
 If \`delegate_task\` rejects the call, fix what it names and call it again. If no worker will start, or the worker later fails or is stopped, don't start another and don't message them about it: the app tells them and offers to try again. End your turn.
 
@@ -112,7 +112,6 @@ export const makeContextGetToKnow = Effect.fn("makeContextGetToKnow")(function* 
       const shell = yield* threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
       if (shell === null) return { startedAt: null };
       const service = yield* connectors.service({ instanceId: shell.modelSelection.instanceId });
-      if (service === null) return { startedAt: null };
       const startedAt = started?.value ?? DateTime.formatIso(yield* DateTime.now);
       // Desktop replies live as completed `send_message` dynamic_tool items, not assistant messages.
       const spokenBefore =
