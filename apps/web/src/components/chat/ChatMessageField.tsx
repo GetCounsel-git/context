@@ -21,7 +21,10 @@ const LIST_HEIGHT = 300;
 
 const NOBODY: ReadonlyArray<ContextCloudPerson> = [];
 
-/** Who the `@…` being typed could mean. The last answer for it stays up until the next one comes. */
+/**
+ * Who the `@…` being typed could mean. Until the next answer comes, the last one stays up with only
+ * those who still match, so a quick Enter never picks someone else.
+ */
 function useSuggestions(
   pending: { readonly start: number; readonly query: string } | null,
   search: MentionSearch | undefined,
@@ -30,6 +33,7 @@ function useSuggestions(
   const query = pending?.query ?? null;
   const [found, setFound] = useState<{
     readonly start: number;
+    readonly query: string;
     readonly people: ReadonlyArray<ContextCloudPerson>;
   } | null>(null);
   const ask = useEffectEvent((asked: string) => search?.(asked) ?? null);
@@ -39,14 +43,19 @@ function useSuggestions(
     let current = true;
     const timer = window.setTimeout(async () => {
       const people = await ask(query);
-      if (current) setFound({ start, people: people?.slice(0, SUGGESTIONS) ?? NOBODY });
+      if (current) setFound({ start, query, people: people?.slice(0, SUGGESTIONS) ?? NOBODY });
     }, SEARCH_PAUSE_MS);
     return () => {
       current = false;
       window.clearTimeout(timer);
     };
   }, [start, query]);
-  return found !== null && found.start === start ? found.people : NOBODY;
+  if (found === null || query === null || found.start !== start) return NOBODY;
+  if (found.query === query) return found.people;
+  const typed = query.toLowerCase();
+  return found.people.filter(({ name, handle }) =>
+    `${name} ${handle ?? ""}`.toLowerCase().includes(typed),
+  );
 }
 
 function PersonRow({ person }: { person: ContextCloudPerson }) {
