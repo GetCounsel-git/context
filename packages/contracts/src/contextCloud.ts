@@ -106,7 +106,7 @@ export const ContextCloudRequest = Schema.Union([
     code: Text,
     email: Text,
     verificationCode: Text,
-    firmName: Text,
+    organizationName: Text,
     firstName: Text,
     lastName: Text,
   }),
@@ -162,7 +162,7 @@ export const ContextCloudRequest = Schema.Union([
   Schema.Struct({ type: Schema.Literal("socket") }),
   /** Reads a file that goes with a draft, to show it. */
   Schema.Struct({ type: Schema.Literal("draftFile"), fileId: Text }),
-  /** Saves a file the VM sent to the Downloads folder. */
+  /** Saves a file from the cloud to the Downloads folder. */
   Schema.Struct({ type: Schema.Literal("file"), fileId: Text, name: Text }),
   Schema.Struct({ type: Schema.Literal("signOut") }),
 ]);
@@ -194,7 +194,6 @@ export const ContextCloudResult = Schema.Union([
     mimeType: Schema.String,
     data: Schema.Uint8Array,
   }),
-  /** `url` carries a short-lived token that can only hear content-free nudges. */
   Schema.Struct({ type: Schema.Literal("socket"), url: Text }),
   Schema.Struct({
     type: Schema.Literal("mfa"),
@@ -203,13 +202,13 @@ export const ContextCloudResult = Schema.Union([
     integrationContext: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({ type: Schema.Literal("emailVerification"), pendingToken: Schema.String }),
-  /** `requested`: the email's domain already has a firm, whose admins were asked. */
+  /** `requested`: the email's domain already has an organization, whose admins were asked. */
   Schema.Struct({
     type: Schema.Literal("signup"),
     status: Schema.Literals(["created", "requested"]),
-    firmName: Schema.String,
+    organizationName: Schema.String,
   }),
-  /** `message` is Counsel's own words, or null when it could not be reached. */
+  /** `message` is the server's own words, or null when it could not be reached. */
   Schema.Struct({ type: Schema.Literal("failed"), message: Schema.NullOr(Schema.String) }),
 ]);
 export type ContextCloudResult = typeof ContextCloudResult.Type;

@@ -13250,7 +13250,7 @@
   "663ac0feb5aa7a12": "Förnamn",
   "cf91b03d1a0cf97c": "Efternamn",
   "da21fd1f858b4a10": "Skapa konto",
-  "fb4ef98aae69209f": ["Vi har bett administratörerna för ", ["firmName"], " att släppa in dig."],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "Lokalt",
   "dc2a6d999d0f1c18": "Moln",
   "0c109a1384b0701b": "Fortsätt med Google",

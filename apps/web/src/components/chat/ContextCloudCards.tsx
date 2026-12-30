@@ -1,4 +1,4 @@
-/** The chat's own cards for an email, a message and a calendar change, on what Counsel holds. */
+/** The chat's own cards for an email, a message and a calendar change, on what the cloud holds. */
 import type { CalendarUpdateActionInput } from "@t3tools/contracts/calendarUpdate";
 import type { ChatMessageActionInput } from "@t3tools/contracts/chatMessage";
 import type { ContextCloudApproval } from "@t3tools/contracts/contextCloud";

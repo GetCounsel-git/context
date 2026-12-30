@@ -1,6 +1,6 @@
 /**
  * The text of a Slack or Teams message, edited in place, with each mention highlighted where it
- * stands and people suggested after an `@`, after the Counsel iOS editor (MentionTextEditor.swift).
+ * stands and people suggested after an `@`.
  */
 import type { ChatMessagePerson } from "@t3tools/contracts/chatMessage";
 import type { ContextCloudPerson } from "@t3tools/contracts/contextCloud";

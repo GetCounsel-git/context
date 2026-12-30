@@ -1,5 +1,5 @@
 /**
- * Cloud mode: the main chat's input sends to the person's Context VM instead of running here.
+ * Cloud mode: the main chat's input sends to the cloud instead of running here.
  */
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";

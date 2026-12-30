@@ -54,7 +54,7 @@ export const CalendarUpdateView = Schema.Struct({
   originThreadId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
-  /** Who outside the firm hears of it, when that is known rather than read off the addresses. */
+  /** Who outside the organization hears of it, when that is known rather than read off the addresses. */
   outside: Schema.optionalKey(Schema.Array(Schema.String)),
   /** How it repeats, and which events of the series change. */
   repeats: Schema.optionalKey(Schema.Array(Schema.String)),

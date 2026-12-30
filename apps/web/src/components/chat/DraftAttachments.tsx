@@ -1,4 +1,4 @@
-/** The files that go out with a draft, one row each, as the iOS app lists them. */
+/** The files that go out with a draft, one row each. */
 import { useGT } from "gt-react";
 import { FileTextIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
@@ -25,7 +25,7 @@ const ICONS: Record<string, string> = {
   pdf: pdfIcon,
 };
 
-/** What Counsel hands over to show; the iOS app opens the same ones. */
+/** The kinds that can be shown here. */
 const OPENS = /\.(?:docx|pdf|png|jpe?g|gif|webp|heic|heif|txt|md|markdown)$/iu;
 
 const ROW = "flex min-w-0 items-center rounded-lg bg-foreground/[0.07] text-xs leading-4.5";
@@ -38,7 +38,7 @@ const formatSize = (bytes: number) =>
       : `${bytes} B`;
 
 interface DraftFile {
-  /** What Counsel knows it by; without one it can't be opened or removed. */
+  /** What the cloud knows it by; without one it can't be opened or removed. */
   readonly id?: string | undefined;
   readonly name: string;
   readonly size?: number;

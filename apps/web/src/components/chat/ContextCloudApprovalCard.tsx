@@ -32,8 +32,8 @@ export function ContextCloudApprovalCard({ approval }: { approval: ContextCloudA
   // Two clicks can land before a render.
   const inFlight = useRef(false);
   const { title, details, status } = approval;
-  // A report to Counsel is sent rather than approved, as on the feedback card.
-  const isReport = approval.kind === "clerk_feedback";
+  // Feedback is sent rather than approved, as on the feedback card.
+  const isReport = approval.kind.endsWith("_feedback");
   const send = useDecide(approval);
 
   const decide = async (decision: "approve" | "decline") => {

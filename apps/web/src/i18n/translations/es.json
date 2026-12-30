@@ -13516,7 +13516,7 @@
   "663ac0feb5aa7a12": "Nombre",
   "cf91b03d1a0cf97c": "Apellidos",
   "da21fd1f858b4a10": "Crear cuenta",
-  "fb4ef98aae69209f": ["Pedimos a los administradores de ", ["firmName"], " que te den acceso."],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "Local",
   "dc2a6d999d0f1c18": "Nube",
   "0c109a1384b0701b": "Continuar con Google",

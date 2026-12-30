@@ -1,6 +1,6 @@
 /**
- * The chat with the Context VM. The VM keeps the history; the newest part is also kept here, to
- * show at once and while the VM can't be reached.
+ * The chat in the cloud, which keeps the history; the newest part is also kept here, to
+ * show at once and while the cloud can't be reached.
  */
 import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
@@ -27,7 +27,7 @@ const KEPT = 200;
 /** Oldest first. */
 const CloudMessages = Schema.Array(ContextCloudMessage);
 type CloudMessages = typeof CloudMessages.Type;
-/** Marks an attachment as one to fetch from Counsel, not from the server on this Mac. */
+/** Marks an attachment as one to fetch from the cloud, not from the server on this Mac. */
 export const CLOUD_FILE_PREFIX = "cloud-";
 const NONE: CloudMessages = [];
 const ACCOUNT_KEY = "context:cloud-chat-account";
@@ -63,7 +63,7 @@ const byId = (a: ContextCloudMessage, b: ContextCloudMessage) => {
   return aTime.localeCompare(bTime) || Number(aOrder) - Number(bOrder);
 };
 
-/** The later list wins for a message in both: it is the VM's latest word on its reactions. */
+/** The later list wins for a message in both: it has the latest reactions. */
 const merge = (...lists: ReadonlyArray<CloudMessages>): CloudMessages =>
   [...new Map(lists.flat().map((message) => [message.id, message])).values()].toSorted(byId);
 
@@ -83,7 +83,7 @@ function keep(messages: CloudMessages) {
   );
 }
 
-/** Whether the VM knows this message, so that a reply can name it. */
+/** Whether the cloud knows this message, so that a reply can name it. */
 export const isCloudMessage = (id: string) =>
   [...useOlder.getState().older, ...readKept()].some((message) => message.id === id);
 
@@ -198,14 +198,14 @@ export function useContextCloudMessages(shown: boolean) {
   return { messages, history };
 }
 
-/** A send is finished on the VM a moment after the nudge, so it is asked for twice. */
+/** Asked for twice, in case the first answer came too soon. */
 const AFTER_NUDGE_MS = [1_500, 8_000];
-/** A VM that is waking up may not answer the first time. */
+/** Tried again when the first time gets no answer. */
 const RETRY_MS = 10_000;
 
-/** While `active`, listens for nudges and adds what the VM sent to the chat. */
+/** While `active`, listens for nudges and adds what came to the chat. */
 export function useContextCloudInbox(active: boolean) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds a websocket to Counsel open while mounted
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds a websocket open while mounted
   useEffect(() => {
     const cloud = window.desktopBridge?.contextCloud;
     if (!active || cloud === undefined) return;

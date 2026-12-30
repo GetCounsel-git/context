@@ -1,4 +1,4 @@
-/** Drafts and calendar changes Counsel holds for the person, in the shapes the chat's cards take. */
+/** Drafts and calendar changes from the cloud, in the shapes the chat's cards take. */
 import type { CalendarEventFields } from "@t3tools/contracts/calendarUpdate";
 import type { ContextCloudDraft } from "@t3tools/contracts/contextCloud";
 import * as DateTime from "effect/DateTime";
@@ -150,7 +150,7 @@ function eventFields(
   const start = wallClock(event.start_at, extra.timeZone);
   const end = wallClock(event.end_at, extra.timeZone);
   const allDay = start.length === 10;
-  // Counsel's all-day end is the morning after; the card names the last day.
+  // An all-day event's end is the morning after; the card names the last day.
   const lastDay =
     allDay && end.length === 10 && end > start
       ? wallClock(DateTime.formatIso(DateTime.makeUnsafe(Date.parse(end) - DAY_MS)), "UTC").slice(

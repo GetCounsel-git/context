@@ -12537,7 +12537,7 @@
   "663ac0feb5aa7a12": "名",
   "cf91b03d1a0cf97c": "姓",
   "da21fd1f858b4a10": "创建账户",
-  "fb4ef98aae69209f": ["我们已请 ", ["firmName"], " 的管理员让你加入。"],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "本地",
   "dc2a6d999d0f1c18": "云端",
   "0c109a1384b0701b": "使用 Google 继续",

@@ -1931,7 +1931,7 @@ export default function ChatView(props: ChatViewProps) {
   const sendQueuesBehindSetup =
     isServerThread && (activeRunPreparing || activeActivityRun?.status === "starting");
   const [setupQueueSendThreadKey, setSetupQueueSendThreadKey] = useState<string | null>(null);
-  /** A file from the Context VM is on Counsel, so it is saved to Downloads; false for any other. */
+  /** A file from the cloud is saved to Downloads; false for any other. */
   const saveCloudFile = (attachment: ChatFileAttachment) => {
     if (!attachment.id.startsWith(CLOUD_FILE_PREFIX)) return false;
     const cloud = window.desktopBridge?.contextCloud;

@@ -1,4 +1,4 @@
-/** Emails, messages and calendar changes Counsel holds in Cloud mode, for the cards that show them. */
+/** Emails, messages and calendar changes held in Cloud mode, for the cards that show them. */
 import type { ContextCloudDraft, ContextCloudRequest } from "@t3tools/contracts/contextCloud";
 import { extractMessageArtifacts } from "@t3tools/shared/messageArtifacts";
 import { useGT } from "gt-react";
@@ -25,7 +25,7 @@ type Kind = ContextCloudDraft["kind"];
 type DraftOf<K extends Kind> = Extract<ContextCloudDraft, { kind: K }>;
 type DraftRequest = Extract<ContextCloudRequest, { type: "draft" }>;
 
-/** `draft` is null once Counsel no longer holds it. */
+/** `draft` is null once it is no longer held. */
 interface Held {
   readonly draft?: ContextCloudDraft | null;
   readonly failed?: boolean;
@@ -60,7 +60,7 @@ async function load(from: CloudDraftFrom, id: string) {
 export function useCloudDraft<K extends Kind>(from: CloudDraftFrom, id: string, kind: K) {
   const gt = useGT();
   const held = useHeld((all) => all[id]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks Counsel for the draft when its card appears
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks for the draft when its card appears
   useEffect(() => {
     void load(from, id);
   }, [from, id]);

@@ -1,6 +1,6 @@
 /**
- * Counsel's native sign-in (`/api/v1/ios/auth`, `/api/v1/signup`), the same calls the iOS app
- * makes. Google and Microsoft open in the person's browser and come back on `counsel://`.
+ * Signs in to a Counsel cloud account and talks to it. Google and Microsoft open in the person's
+ * browser and come back on `counsel://`.
  */
 // Plain promises and Node APIs: one request per click, outside any Effect runtime.
 /* oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/extends-native-error, effecttsgo/global-date -- this module is not Effect code */
@@ -20,13 +20,13 @@ import { toEmailDraft, toOutboxDraft } from "./ContextCloudDrafts.ts";
 const DEFAULT_API_URL = "https://platform.getcounsel.co";
 const CALLBACK_TIMEOUT_MS = 5 * 60_000;
 const DEFAULT_WORKOS_URL = "https://api.workos.com";
-/** The iOS app's public client. The server takes no other app's tokens on these routes. */
+/** A public client id: it names the app and is no secret. */
 const WORKOS_CLIENT_ID = "client_01M34TZ933SNPZAFBK0GBBEND3";
 
 export interface CloudSession {
   readonly email: string;
   readonly refreshToken: string;
-  /** The WorkOS organization their tokens are asked for, once known. */
+  /** The organization their tokens are asked for, once known. */
   readonly organizationId?: string;
 }
 
@@ -175,7 +175,7 @@ async function signInWithProvider(host: CloudAuthHost, provider: string) {
   );
 }
 
-/** WorkOS turns the refresh token over on every use, so the new one is saved at once. */
+/** Every use gives a new refresh token, so it is saved at once. */
 async function refresh(host: CloudAuthHost, session: CloudSession) {
   const url = new URL("/user_management/authenticate", host.workosUrl || DEFAULT_WORKOS_URL);
   const payload = await call(url, {
@@ -193,7 +193,7 @@ async function refresh(host: CloudAuthHost, session: CloudSession) {
   return { session: next, token: text(payload, "access_token") };
 }
 
-/** An access token for their organization, which the signed-in routes require. */
+/** An access token for their organization. */
 async function accessToken(host: CloudAuthHost) {
   if (access !== null && access.expiresAt > Date.now()) return access.token;
   let session = await host.loadSession();
@@ -207,7 +207,6 @@ async function accessToken(host: CloudAuthHost) {
     session = { ...first.session, organizationId: id };
   }
   const { token } = await refresh(host, session);
-  // Short of the token's own five minutes.
   access = { token, expiresAt: Date.now() + 4 * 60_000 };
   return token;
 }
@@ -240,7 +239,6 @@ const approvalOf = ({
   ...(outbox_message_id === null ? {} : { draftId: outbox_message_id }),
 });
 
-/** Counsel's `context_message`. */
 const readMessage = Schema.decodeUnknownSync(
   Schema.Struct({
     id: Schema.String,
@@ -302,7 +300,7 @@ const readPeople = Schema.decodeUnknownSync(
   }),
 );
 
-/** How long a send is followed; Counsel posts it a moment after it is asked to. */
+/** How long a send is followed. */
 const SEND_FOLLOW_MS = 45_000;
 
 /** The mailbox sends its own copy, so files that didn't reach it are worth saying. */
@@ -322,7 +320,7 @@ async function runDraft(
     const payload = await call(at(), null, await accessToken(host));
     return email ? toEmailDraft(payload) : toOutboxDraft(payload);
   };
-  // Counsel writes some of these times with an offset, but takes them back only in UTC.
+  // Sent back in UTC, whatever offset it came with.
   const version = request.version === undefined ? Number.NaN : Date.parse(request.version);
   const seen: { readonly expected_updated_at?: string } = Number.isNaN(version)
     ? {}
@@ -505,14 +503,14 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         code: request.code,
         email: request.email,
         verification_code: request.verificationCode,
-        firm_name: request.firmName,
+        firm_name: request.organizationName,
         ...(request.firstName ? { first_name: request.firstName } : {}),
         ...(request.lastName ? { last_name: request.lastName } : {}),
       });
       return {
         type: "signup",
         status: payload.status === "created" ? "created" : "requested",
-        firmName: text(payload, "firm_name"),
+        organizationName: text(payload, "firm_name"),
       };
     }
   }

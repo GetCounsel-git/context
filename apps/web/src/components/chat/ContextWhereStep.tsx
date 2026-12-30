@@ -1,6 +1,6 @@
 /**
  * The first screen of setup in the desktop app: run Context on this computer, or sign in to a
- * Counsel cloud account the way the iOS app does.
+ * Counsel cloud account.
  */
 import { claimCloudMessages, clearCloudMessages } from "./contextCloudMessages";
 import type {
@@ -24,12 +24,12 @@ type Failed = Extract<ContextCloudResult, { type: "failed" }>;
 interface Signup {
   readonly code: string;
   readonly email: string;
-  readonly firmName: string;
+  readonly organizationName: string;
   readonly firstName: string;
   readonly lastName: string;
 }
 
-// English whatever the app's language: the team reads it. `encodeURIComponent`, not
+// English whatever the app's language: it is written to our team. `encodeURIComponent`, not
 // `URLSearchParams`, whose `+` mail apps show as it is.
 const CONTACT_TEAM_BODY = `Hi Context team,
 
@@ -47,7 +47,7 @@ type View =
   | { at: "invite" }
   | { at: "signupDetails"; code: string }
   | { at: "signupCode"; signup: Signup }
-  | { at: "requested"; firmName: string };
+  | { at: "requested"; organizationName: string };
 
 interface Field {
   readonly name: string;
@@ -178,7 +178,7 @@ export function ContextWhereStep({
     setView(next);
   };
 
-  /** Sends one step and follows where Counsel says to go. */
+  /** Sends one step and follows where the answer says to go. */
   const send = async (request: ContextCloudRequest, sent?: View) => {
     setBusy(true);
     setFailed(null);
@@ -204,7 +204,7 @@ export function ContextWhereStep({
         return;
       case "signup": {
         if (result.status === "requested") {
-          go({ at: "requested", firmName: result.firmName });
+          go({ at: "requested", organizationName: result.organizationName });
           return;
         }
         // The account exists now, so they sign in like anyone else.
@@ -317,16 +317,16 @@ export function ContextWhereStep({
           title={gt`Create your account`}
           fields={[
             { name: "email", label: gt`Work email`, type: "email" },
-            { name: "firmName", label: gt`Organization name` },
+            { name: "organizationName", label: gt`Organization name` },
             { name: "firstName", label: gt`First name`, optional: true },
             { name: "lastName", label: gt`Last name`, optional: true },
           ]}
           submit={gt`Send code`}
           onBack={() => go({ at: "invite" })}
-          onSubmit={({ email = "", firmName = "", firstName = "", lastName = "" }) =>
+          onSubmit={({ email = "", organizationName = "", firstName = "", lastName = "" }) =>
             void send(
               { type: "signupStart", code, email },
-              { at: "signupCode", signup: { code, email, firmName, firstName, lastName } },
+              { at: "signupCode", signup: { code, email, organizationName, firstName, lastName } },
             )
           }
         />
@@ -351,14 +351,14 @@ export function ContextWhereStep({
       );
     }
     case "requested": {
-      const { firmName } = view;
+      const { organizationName } = view;
       return (
         <div className="mx-auto w-full max-w-sm">
           <h1 className="text-lg font-semibold tracking-tight">
             <T>Request sent</T>
           </h1>
           <p className="mt-0.5 text-pretty text-muted-foreground">
-            {gt`We asked the admins of ${{ firmName }} to let you in.`}
+            {gt`We asked the admins of ${{ organizationName }} to let you in.`}
           </p>
           <Button
             className="mt-6"

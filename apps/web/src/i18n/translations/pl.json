@@ -14383,7 +14383,7 @@
   "663ac0feb5aa7a12": "Imię",
   "cf91b03d1a0cf97c": "Nazwisko",
   "da21fd1f858b4a10": "Utwórz konto",
-  "fb4ef98aae69209f": ["Poprosiliśmy administratorów ", ["firmName"], " o dodanie Cię."],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "Lokalnie",
   "dc2a6d999d0f1c18": "Chmura",
   "0c109a1384b0701b": "Kontynuuj z Google",

@@ -13592,7 +13592,7 @@
   "663ac0feb5aa7a12": "名",
   "cf91b03d1a0cf97c": "姓",
   "da21fd1f858b4a10": "アカウントを作成",
-  "fb4ef98aae69209f": [["firmName"], " の管理者に参加をリクエストしました。"],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "ローカル",
   "dc2a6d999d0f1c18": "クラウド",
   "0c109a1384b0701b": "Google で続ける",

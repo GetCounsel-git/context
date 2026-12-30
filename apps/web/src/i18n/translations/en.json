@@ -12976,7 +12976,7 @@
   "663ac0feb5aa7a12": "First name",
   "cf91b03d1a0cf97c": "Last name",
   "da21fd1f858b4a10": "Create account",
-  "fb4ef98aae69209f": ["We asked the admins of ", ["firmName"], " to let you in."],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "Local",
   "dc2a6d999d0f1c18": "Cloud",
   "0c109a1384b0701b": "Continue with Google",

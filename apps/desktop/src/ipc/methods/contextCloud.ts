@@ -92,10 +92,10 @@ export const contextCloud = DesktopIpc.makeIpcMethod({
     const result = yield* Effect.promise(() =>
       runCloudAuth(
         {
-          // Points a development build at another Counsel server.
+          // Points a development build at another server.
           // oxlint-disable-next-line effecttsgo/process-env-in-effect -- a development override with no setting of its own
           apiUrl: process.env.CONTEXT_CLOUD_API_URL,
-          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the same override for WorkOS
+          // oxlint-disable-next-line effecttsgo/process-env-in-effect -- the same override for sign-in
           workosUrl: process.env.CONTEXT_CLOUD_WORKOS_URL,
           loadSession: () => runPromise(loadSession),
           clearSession: () => runPromise(clearSession),

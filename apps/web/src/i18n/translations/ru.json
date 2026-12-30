@@ -14265,7 +14265,7 @@
   "663ac0feb5aa7a12": "Имя",
   "cf91b03d1a0cf97c": "Фамилия",
   "da21fd1f858b4a10": "Создать аккаунт",
-  "fb4ef98aae69209f": ["Мы попросили администраторов ", ["firmName"], " добавить вас."],
+  "b4f8b345f2cb9667": ["We asked the admins of ", ["organizationName"], " to let you in."],
   "9d05421baf6e6d4b": "Локально",
   "dc2a6d999d0f1c18": "Облако",
   "0c109a1384b0701b": "Продолжить с Google",
