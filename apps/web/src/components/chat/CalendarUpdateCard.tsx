@@ -28,6 +28,7 @@ import { useGT } from "gt-react";
 import { use, useEffect, useRef, useState, type FocusEvent } from "react";
 
 import { cn } from "~/lib/utils";
+import type { CardSource } from "./contextCloudDrafts";
 import { AGENT_CARD } from "./TimelineRowParts";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentQuery } from "~/state/query";
@@ -438,6 +439,7 @@ function WhenRow({
   );
 }
 
+/** A change this Mac holds. */
 export function CalendarUpdateCard({
   environmentId,
   updateId,
@@ -457,6 +459,35 @@ export function CalendarUpdateCard({
       input: { action: "get", id: updateId },
     }),
   );
+  return (
+    <CalendarChangeCard
+      updateId={updateId}
+      source={{
+        data: lookup.data,
+        error: lookup.error,
+        refresh: lookup.refresh,
+        run: async (input) => {
+          const result = await run({ environmentId, input });
+          return result._tag === "Success"
+            ? result.value
+            : { ok: false, error: gt`Could not reach Context. Try again.` };
+        },
+      }}
+    />
+  );
+}
+
+export function CalendarChangeCard({
+  updateId,
+  source: lookup,
+  fixed = false,
+}: {
+  updateId: string;
+  source: CardSource<CalendarUpdateActionInput, CalendarUpdateActionResult>;
+  /** It can be confirmed or discarded, but not edited. */
+  fixed?: boolean;
+}) {
+  const gt = useGT();
   const [acted, setActed] = useState<Update | null>(null);
   const [busy, setBusy] = useState<"saving" | "applying" | "discarding" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -467,15 +498,10 @@ export function CalendarUpdateCard({
     setAdding((now) => new Set([...now, field]));
   const saving = useRef<Promise<boolean> | null>(null);
 
-  const call = async (input: CalendarUpdateActionInput) => {
-    const result = await run({ environmentId, input });
-    if (result._tag !== "Success") {
-      return { ok: false, error: gt`Could not reach Context. Try again.` } as const;
-    }
-    return result.value;
-  };
+  const call = lookup.run;
   const settle = (result: CalendarUpdateActionResult) => {
     if (result.ok) {
+      if (lookup.live) return true;
       setActed(result.update);
       // The same change may show in the thread and the main chat; both read this lookup.
       lookup.refresh();
@@ -492,7 +518,7 @@ export function CalendarUpdateCard({
   const status = update?.status ?? "pending";
   const kind = update?.kind ?? "create";
   const open = status === "pending" || status === "failed";
-  const readOnly = !open || busy !== null || kind === "cancel";
+  const readOnly = !open || busy !== null || kind === "cancel" || fixed;
   const fields = update?.fields ?? null;
   const shown = edits ?? fields;
   const before = kind === "update" ? (update?.original ?? null) : null;
@@ -580,7 +606,8 @@ export function CalendarUpdateCard({
   const outside =
     update === null || shown === null
       ? []
-      : outsideGuests(update.account, [...shown.attendees, ...(before?.attendees ?? [])]);
+      : (update.outside ??
+        outsideGuests(update.account, [...shown.attendees, ...(before?.attendees ?? [])]));
   const confirmLabel = calendarConfirmLabel(kind, outside.length > 0);
   const holdVerb =
     kind === "create"
@@ -714,7 +741,11 @@ export function CalendarUpdateCard({
           kind === "cancel" ? "text-destructive-foreground" : "text-foreground/40",
         )}
       >
-        {[kind === "create" ? null : calendarKindLabel(kind, changes), update?.account ?? null]
+        {[
+          kind === "create" ? null : calendarKindLabel(kind, changes),
+          update?.account ?? null,
+          ...(update?.repeats ?? []),
+        ]
           .filter((part) => part !== null && part !== "")
           .join(" · ")}
       </p>

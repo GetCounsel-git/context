@@ -16,8 +16,8 @@ import { toastManager } from "../ui/toast";
 import { ContextSetupProgress, NEW_SETUP_PROGRESS } from "./ContextSetup";
 import {
   addCloudMessage,
-  addCloudReaction,
   isCloudMessage,
+  setCloudApproval,
   useContextCloudInbox,
 } from "./contextCloudMessages";
 
@@ -76,7 +76,7 @@ export function useContextCloudSend(
     sending.current = true;
     const result = await cloud({ type: "send", ...attempt.current }).catch(() => null);
     sending.current = false;
-    if (result?.type !== "sent" && result?.type !== "reacted") {
+    if (result?.type !== "sent" && result?.type !== "approval") {
       toastManager.add({
         type: "error",
         title:
@@ -84,7 +84,7 @@ export function useContextCloudSend(
       });
       return;
     }
-    if (result.type === "reacted") addCloudReaction(result.messageId, result.emoji);
+    if (result.type === "approval") setCloudApproval(result.messageId, result.approval);
     else {
       addCloudMessage(result.message);
       onDelivered();

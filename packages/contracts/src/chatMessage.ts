@@ -76,6 +76,12 @@ export const ChatMessageView = Schema.Struct({
   originThreadId: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /** The files that go with it. */
+  files: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  ),
+  /** Its text can't be changed here. */
+  locked: Schema.optionalKey(Schema.Boolean),
 });
 export type ChatMessageView = typeof ChatMessageView.Type;
 

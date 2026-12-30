@@ -6,6 +6,7 @@ import type {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { ContextCloudApproval } from "@t3tools/contracts/contextCloud";
 import type {
   ChatFileAttachment as ContractChatFileAttachment,
   ChatImageAttachment as ContractChatImageAttachment,
@@ -105,6 +106,9 @@ export interface ChatMessage {
   readonly cloud?: {
     readonly answers?: MessageId | undefined;
     readonly reactions?: ReadonlyArray<string> | undefined;
+    readonly approval?: ContextCloudApproval | undefined;
+    /** Drafts it linked to, shown as cards. */
+    readonly drafts?: ReadonlyArray<import("./components/chat/contextCloudDrafts").CloudDraftLink>;
   };
 }
 

@@ -24,6 +24,8 @@ import { useGT } from "gt-react";
 import { use, useEffect, useRef, useState, type FocusEvent } from "react";
 
 import { cn } from "~/lib/utils";
+import { DraftAttachments } from "./DraftAttachments";
+import { type CardSource, useRefreshOnFocus } from "./contextCloudDrafts";
 import { AGENT_CARD } from "./TimelineRowParts";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentQuery } from "~/state/query";
@@ -80,6 +82,7 @@ function PersonChip({ person }: { person: ChatMessagePerson }) {
   );
 }
 
+/** A message this Mac holds. */
 export function ChatMessageCard({
   environmentId,
   messageId,
@@ -99,22 +102,43 @@ export function ChatMessageCard({
       input: { action: "get", id: messageId },
     }),
   );
+  return (
+    <HeldChatMessageCard
+      messageId={messageId}
+      source={{
+        data: lookup.data,
+        error: lookup.error,
+        refresh: lookup.refresh,
+        run: async (input) => {
+          const result = await run({ environmentId, input });
+          return result._tag === "Success"
+            ? result.value
+            : { ok: false, error: gt`Could not reach Context. Try again.` };
+        },
+      }}
+    />
+  );
+}
+
+export function HeldChatMessageCard({
+  messageId,
+  source: lookup,
+}: {
+  messageId: string;
+  source: CardSource<ChatMessageActionInput, ChatMessageActionResult>;
+}) {
+  const gt = useGT();
   const [acted, setActed] = useState<Message | null>(null);
-  const [busy, setBusy] = useState<"saving" | "sending" | "discarding" | null>(null);
+  const [busy, setBusy] = useState<"saving" | "sending" | "discarding" | "files" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Edits hold the text as shown (`@Name`); they go back to Slack's `<@ID>` when saved.
   const [edits, setEdits] = useState<ChatMessageFields | null>(null);
   const saving = useRef<Promise<boolean> | null>(null);
 
-  const call = async (input: ChatMessageActionInput) => {
-    const result = await run({ environmentId, input });
-    if (result._tag !== "Success") {
-      return { ok: false, error: gt`Could not reach Context. Try again.` } as const;
-    }
-    return result.value;
-  };
+  const call = lookup.run;
   const settle = (result: ChatMessageActionResult) => {
     if (result.ok) {
+      if (lookup.live) return true;
       setActed(result.message);
       // The same message may show in the thread and the main chat; both read this lookup.
       lookup.refresh();
@@ -130,7 +154,7 @@ export function ChatMessageCard({
   const loading = message === null && !notHeld && lookup.error === null;
   const status = message?.status ?? "pending";
   const open = status === "pending" || status === "failed";
-  const readOnly = !open || busy !== null;
+  const readOnly = !open || busy !== null || message?.locked === true;
   const mentions = message?.mentions ?? [];
   const stored = message?.fields ?? null;
   const shown: ChatMessageFields | null =
@@ -160,6 +184,19 @@ export function ChatMessageCard({
       },
     );
     return saving.current;
+  };
+  // What is typed is saved first, so the file goes on the draft as it is on screen.
+  const changeFiles = async (step: () => Promise<string | null>) => {
+    if (!(await save())) return;
+    setBusy("files");
+    setError(null);
+    saving.current = step().then((problem) => {
+      saving.current = null;
+      setBusy(null);
+      if (problem !== null) setError(problem);
+      return problem === null;
+    });
+    await saving.current;
   };
   const saveOnLeave = (event: FocusEvent<HTMLElement>) => {
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
@@ -196,6 +233,10 @@ export function ChatMessageCard({
     settle(await call({ action: "send", id: messageId }));
     setBusy(null);
   };
+  useRefreshOnFocus(
+    lookup.live === true && hold === null && edits === null && busy === null,
+    lookup.refresh,
+  );
   const holdOver = hold !== null && holdLeftMs === 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the countdown running out is what sends the message, as on iOS
   useEffect(() => {
@@ -231,7 +272,8 @@ export function ChatMessageCard({
     ((message.kind === "group_dm" && people.length > 0) ||
       (message.kind === "dm" && people.some((person) => person.external)));
   const holdLabel = gt`Sending in ${Math.ceil(holdLeftMs / 1000)}s`;
-  const empty = (shown?.text.trim() ?? "") === "";
+  const files = message?.files ?? [];
+  const empty = (shown?.text.trim() ?? "") === "" && files.length === 0;
 
   return (
     <section
@@ -374,6 +416,22 @@ export function ChatMessageCard({
             value={shown.text}
             readOnly={readOnly}
             onChange={(event) => edit({ text: event.target.value })}
+          />
+          <DraftAttachments
+            files={files}
+            editing={
+              lookup.files === undefined || !open || hold !== null
+                ? undefined
+                : {
+                    busy: busy !== null,
+                    attaching: busy === "files",
+                    confirmRemoval: gt`Take it off the message?`,
+                    onAttach: (picked) =>
+                      void changeFiles(async () => (await lookup.files?.attach(picked)) ?? null),
+                    onRemove: (id) =>
+                      void changeFiles(async () => (await lookup.files?.remove(id)) ?? null),
+                  }
+            }
           />
           {mentions.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5 px-3.5">

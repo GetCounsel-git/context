@@ -6,12 +6,16 @@
 /* oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/extends-native-error, effecttsgo/global-date -- this module is not Effect code */
 import * as NodeCrypto from "node:crypto";
 
-import type {
-  ContextCloudMessage,
-  ContextCloudRequest,
-  ContextCloudResult,
+import {
+  ContextCloudApproval,
+  type ContextCloudMessage,
+  type ContextCloudRequest,
+  type ContextCloudResult,
 } from "@t3tools/contracts/contextCloud";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+
+import { toEmailDraft, toOutboxDraft } from "./ContextCloudDrafts.ts";
 
 const DEFAULT_API_URL = "https://platform.getcounsel.co";
 const CALLBACK_TIMEOUT_MS = 5 * 60_000;
@@ -42,6 +46,7 @@ export interface CloudAuthHost {
 type Request = Exclude<ContextCloudRequest, { type: "status" | "signOut" | "cancel" }>;
 
 class Refused extends Error {}
+class Missing extends Refused {}
 
 let waiting: AbortController | null = null;
 
@@ -57,22 +62,28 @@ export function cancelCloudSignIn() {
   waiting = null;
 }
 
-async function call(url: URL, body: Record<string, string> | null, token?: string) {
+async function call(
+  url: URL,
+  body: Readonly<Record<string, unknown>> | FormData | null,
+  token?: string,
+  method = body === null ? "GET" : "POST",
+) {
+  const upload = body instanceof FormData;
   const response = await fetch(url, {
-    method: body === null ? "GET" : "POST",
+    method,
     headers: {
       Accept: "application/json",
-      "Content-Type": "application/json",
+      ...(upload ? {} : { "Content-Type": "application/json" }),
       ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
     },
-    ...(body === null ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(30_000),
+    ...(body === null ? {} : { body: upload ? body : JSON.stringify(body) }),
+    signal: AbortSignal.timeout(upload ? 90_000 : 30_000),
   });
   const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   if (response.ok && payload !== null) return payload;
   const message = payload?.message ?? payload?.error;
   if (response.status < 500 && typeof message === "string" && message !== "") {
-    throw new Refused(message);
+    throw new (response.status === 404 ? Missing : Refused)(message);
   }
   throw new Error(`Counsel answered ${response.status}`);
 }
@@ -204,6 +215,31 @@ async function accessToken(host: CloudAuthHost) {
 const MESSAGES_PATH = "/api/v1/ios/context-vm/messages";
 const PAGE_SIZE = 50;
 
+const Approval = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.String,
+  title: Schema.String,
+  details: Schema.Array(Schema.String),
+  status: ContextCloudApproval.fields.status,
+  outbox_message_id: Schema.NullOr(Schema.String),
+});
+
+const approvalOf = ({
+  id,
+  kind,
+  title,
+  details,
+  status,
+  outbox_message_id,
+}: typeof Approval.Type): ContextCloudApproval => ({
+  id,
+  kind,
+  title,
+  details,
+  status,
+  ...(outbox_message_id === null ? {} : { draftId: outbox_message_id }),
+});
+
 /** Counsel's `context_message`. */
 const readMessage = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -220,15 +256,22 @@ const readMessage = Schema.decodeUnknownSync(
       }),
     ),
     reactions: Schema.Array(Schema.Struct({ emoji: Schema.String })),
+    approval: Schema.NullOr(Approval),
   }),
 );
 
-const readReaction = Schema.decodeUnknownSync(
-  Schema.Struct({ message_id: Schema.String, emoji: Schema.String }),
+const readApproval = Schema.decodeUnknownSync(
+  Schema.Struct({ ...Approval.fields, message_id: Schema.String }),
 );
 
+const toApproval = (payload: unknown): ContextCloudResult => {
+  const approval = readApproval(payload);
+  return { type: "approval", messageId: approval.message_id, approval: approvalOf(approval) };
+};
+
 const toMessage = (payload: unknown): ContextCloudMessage => {
-  const { id, role, text, created_at, reply_to_id, files, reactions } = readMessage(payload);
+  const { id, role, text, created_at, reply_to_id, files, reactions, approval } =
+    readMessage(payload);
   return {
     id,
     role,
@@ -241,8 +284,91 @@ const toMessage = (payload: unknown): ContextCloudMessage => {
       sizeBytes: size_bytes,
     })),
     reactions,
+    ...(approval === null ? {} : { approval: approvalOf(approval) }),
   };
 };
+
+/** How long a send is followed; Counsel posts it a moment after it is asked to. */
+const SEND_FOLLOW_MS = 45_000;
+
+/** The mailbox sends its own copy, so files that didn't reach it are worth saying. */
+function checkMailbox(update: Record<string, unknown>, next: string) {
+  if (update.mailbox_synced !== false) return;
+  throw new Refused(`Your mailbox copy of this draft didn’t update. ${next}`);
+}
+
+async function runDraft(
+  host: CloudAuthHost,
+  request: Extract<Request, { type: "draft" }>,
+): Promise<ContextCloudResult> {
+  const email = request.from === "email";
+  const path = `/api/v1/ios/${email ? "email-drafts" : "outbox-messages"}/${encodeURIComponent(request.id)}`;
+  const at = (suffix = "") => new URL(`${path}${suffix}`, host.apiUrl || DEFAULT_API_URL);
+  const read = async () => {
+    const payload = await call(at(), null, await accessToken(host));
+    return email ? toEmailDraft(payload) : toOutboxDraft(payload);
+  };
+  // Counsel writes some of these times with an offset, but takes them back only in UTC.
+  const version = request.version === undefined ? Number.NaN : Date.parse(request.version);
+  const seen: { readonly expected_updated_at?: string } = Number.isNaN(version)
+    ? {}
+    : { expected_updated_at: DateTime.formatIso(DateTime.makeUnsafe(version)) };
+  try {
+    switch (request.action) {
+      case "save":
+        await call(at(), { ...request.changes, ...seen }, await accessToken(host), "PATCH");
+        break;
+      case "attach": {
+        if (request.file === undefined) throw new Error("No file to attach");
+        const { name, type, data } = request.file;
+        const form = new FormData();
+        form.set("file", new Blob([new Uint8Array(data)], { type }), name);
+        if (seen.expected_updated_at) form.set("expected_updated_at", seen.expected_updated_at);
+        const update = await call(at("/attachments"), form, await accessToken(host));
+        // It is on the draft here all the same, so attaching it again would add it twice.
+        checkMailbox(update, "Remove the file and attach it again.");
+        break;
+      }
+      case "detach": {
+        if (request.fileId === undefined) throw new Error("No file to remove");
+        if (email) {
+          const change = { remove_attachments: [request.fileId], ...seen };
+          const update = await call(at(), change, await accessToken(host), "PATCH");
+          checkMailbox(update, "Try again.");
+          break;
+        }
+        const url = at(`/attachments/${encodeURIComponent(request.fileId)}`);
+        if (seen.expected_updated_at) {
+          url.searchParams.set("expected_updated_at", seen.expected_updated_at);
+        }
+        await call(url, null, await accessToken(host), "DELETE");
+        break;
+      }
+      case "discard":
+        await call(at(), null, await accessToken(host), "DELETE");
+        return { type: "draft", draft: null };
+      case "send": {
+        // The card has already held it for them to undo.
+        const press = { request_id: NodeCrypto.randomUUID(), send_hold_seconds: 0, ...seen };
+        await call(at("/send"), press, await accessToken(host));
+        for (const until = Date.now() + SEND_FOLLOW_MS; Date.now() < until;) {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+          // It is on its way whatever happens to this look at it.
+          const draft = await read().catch(() => null);
+          const status = draft?.kind === "chat" ? draft.message.status : null;
+          const sending =
+            draft?.kind === "email" ? draft.status === "sending" : status === "sending";
+          if (draft !== null && !sending) return { type: "draft", draft };
+        }
+        break;
+      }
+    }
+    return { type: "draft", draft: await read() };
+  } catch (error) {
+    if (error instanceof Missing) return { type: "draft", draft: null };
+    throw error;
+  }
+}
 
 async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudResult> {
   switch (request.type) {
@@ -256,6 +382,16 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
       if (!Array.isArray(data)) throw new Error("Counsel's answer had no messages");
       return { type: "messages", messages: data.map(toMessage), hasMore: has_more === true };
     }
+    case "decide": {
+      const url = new URL(
+        `/api/v1/ios/context-vm/approvals/${encodeURIComponent(request.approvalId)}`,
+        host.apiUrl || DEFAULT_API_URL,
+      );
+      const { decision } = request;
+      return toApproval(await call(url, { decision }, await accessToken(host)));
+    }
+    case "draft":
+      return runDraft(host, request);
     case "file": {
       const url = new URL(
         `/api/v1/ios/context-vm/files/${encodeURIComponent(request.fileId)}`,
@@ -268,6 +404,22 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
       if (!response.ok) throw new Error(`Counsel answered ${response.status}`);
       await host.saveDownload(request.name, new Uint8Array(await response.arrayBuffer()));
       return { type: "saved" };
+    }
+    case "draftFile": {
+      const url = new URL(
+        `/api/v1/ios/file-versions/${encodeURIComponent(request.fileId)}/file`,
+        host.apiUrl || DEFAULT_API_URL,
+      );
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${await accessToken(host)}` },
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!response.ok) throw new Error(`Counsel answered ${response.status}`);
+      return {
+        type: "draftFile",
+        mimeType: response.headers.get("content-type")?.split(";")[0] ?? "application/octet-stream",
+        data: new Uint8Array(await response.arrayBuffer()),
+      };
     }
     case "socket": {
       const url = new URL("/api/v1/ios/ws-token", host.apiUrl || DEFAULT_API_URL);
@@ -284,10 +436,8 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
       };
       const url = new URL(MESSAGES_PATH, host.apiUrl || DEFAULT_API_URL);
       const sent = await call(url, body, await accessToken(host));
-      if (sent.object === "context_reaction") {
-        const { message_id, emoji } = readReaction(sent);
-        return { type: "reacted", messageId: message_id, emoji };
-      }
+      // A lone ✅ or ❌ answers an approval instead of joining the chat.
+      if (sent.object === "context_approval") return toApproval(sent);
       return { type: "sent", message: toMessage(sent) };
     }
     case "provider":

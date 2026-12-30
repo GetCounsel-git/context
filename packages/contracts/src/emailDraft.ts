@@ -9,6 +9,8 @@ export const EmailDraftAttachment = Schema.Struct({
   mimeType: Schema.String,
   size: Schema.Number,
   cached: Schema.Boolean,
+  /** What to open or remove it by, for a draft held in the cloud. */
+  id: Schema.optionalKey(Schema.String),
 });
 export type EmailDraftAttachment = typeof EmailDraftAttachment.Type;
 

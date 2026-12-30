@@ -4,7 +4,7 @@
  */
 import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
-import { ContextCloudMessage } from "@t3tools/contracts/contextCloud";
+import { type ContextCloudApproval, ContextCloudMessage } from "@t3tools/contracts/contextCloud";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useEffect } from "react";
@@ -18,6 +18,7 @@ import {
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
 import type { ChatMessage } from "../../types";
+import { clearCloudDrafts, splitCloudDraftLinks } from "./contextCloudDrafts";
 import type { MessagesTimelineHistoryControls } from "./MessagesTimeline";
 
 export const CLOUD_MESSAGES_KEY = "context:cloud-chat";
@@ -45,6 +46,7 @@ const readKept = () => getLocalStorageItem(CLOUD_MESSAGES_KEY, CloudMessages) ??
 export function clearCloudMessages() {
   removeLocalStorageItem(CLOUD_MESSAGES_KEY);
   useOlder.setState(useOlder.getInitialState(), true);
+  clearCloudDrafts();
 }
 
 /** The kept messages are one account's. Any other that signs in starts empty. */
@@ -88,16 +90,12 @@ export const isCloudMessage = (id: string) =>
 /** Adds one just sent from here. */
 export const addCloudMessage = (message: ContextCloudMessage) => keep(merge(readKept(), [message]));
 
-/** Puts what they answered on the message that asked, until the VM's own list says so. */
-export function addCloudReaction(messageId: string, emoji: string) {
-  const react = (messages: CloudMessages) =>
-    messages.map((message) =>
-      message.id === messageId && !message.reactions.some((each) => each.emoji === emoji)
-        ? { ...message, reactions: [...message.reactions, { emoji }] }
-        : message,
-    );
-  useOlder.setState(({ older }) => ({ older: react(older) }));
-  keep(react(readKept()));
+/** Shows how an approval stands on the message that asked for it. */
+export function setCloudApproval(messageId: string, approval: ContextCloudApproval) {
+  const update = (messages: CloudMessages) =>
+    messages.map((message) => (message.id === messageId ? { ...message, approval } : message));
+  useOlder.setState(({ older }) => ({ older: update(older) }));
+  keep(update(readKept()));
 }
 
 /** Takes the newest page. After a long time away it may not reach back to what is kept. */
@@ -155,32 +153,38 @@ export function useContextCloudMessages(shown: boolean) {
   const all = shown ? merge(older, kept) : NONE;
   const ids = new Set(all.map((message) => message.id));
   const messages: ChatMessage[] = all.map(
-    ({ id, role, text, createdAt, replyToId, files, reactions }) => ({
-      id: MessageId.make(id),
-      ...(files.length === 0
-        ? {}
-        : {
-            attachments: files.map((file) => ({
-              type: "file" as const,
-              id: ChatAttachmentId.make(`${CLOUD_FILE_PREFIX}${file.fileId}`),
-              name: file.name,
-              mimeType: "application/octet-stream",
-              sizeBytes: file.sizeBytes ?? 0,
-            })),
-          }),
-      cloud: {
-        // An empty list would still cut out the place for a badge.
-        reactions: reactions.length === 0 ? undefined : reactions.map(({ emoji }) => emoji),
-        answers: replyToId !== null && ids.has(replyToId) ? MessageId.make(replyToId) : undefined,
-      },
-      role,
-      text,
-      // The chat shows only the last reply of a run, so each of these counts as its own.
-      runId: role === "assistant" ? RunId.make(`cloud:${id}`) : null,
-      createdAt,
-      updatedAt: createdAt,
-      streaming: false,
-    }),
+    ({ id, role, text: sent, createdAt, replyToId, files, reactions, approval }) => {
+      const { text, drafts } =
+        role === "assistant" ? splitCloudDraftLinks(sent) : { text: sent, drafts: [] };
+      return {
+        id: MessageId.make(id),
+        ...(files.length === 0
+          ? {}
+          : {
+              attachments: files.map((file) => ({
+                type: "file" as const,
+                id: ChatAttachmentId.make(`${CLOUD_FILE_PREFIX}${file.fileId}`),
+                name: file.name,
+                mimeType: "application/octet-stream",
+                sizeBytes: file.sizeBytes ?? 0,
+              })),
+            }),
+        cloud: {
+          approval,
+          drafts,
+          // An empty list would still cut out the place for a badge.
+          reactions: reactions.length === 0 ? undefined : reactions.map(({ emoji }) => emoji),
+          answers: replyToId !== null && ids.has(replyToId) ? MessageId.make(replyToId) : undefined,
+        },
+        role,
+        text,
+        // The chat shows only the last reply of a run, so each of these counts as its own.
+        runId: role === "assistant" ? RunId.make(`cloud:${id}`) : null,
+        createdAt,
+        updatedAt: createdAt,
+        streaming: false,
+      };
+    },
   );
   const history: MessagesTimelineHistoryControls | undefined =
     shown && all.length > 0 && (hasMore || failed)

@@ -4,7 +4,59 @@
  */
 import * as Schema from "effect/Schema";
 
+import { CalendarUpdateView } from "./calendarUpdate.ts";
+import { ChatMessageView } from "./chatMessage.ts";
+import { EmailDraftFields } from "./emailDraft.ts";
+
 const Text = Schema.String.check(Schema.isMaxLength(4_096));
+
+/** Something the agent needs a yes for. `title` and `details` say what approving does. */
+export const ContextCloudApproval = Schema.Struct({
+  id: Text,
+  kind: Text,
+  title: Schema.String,
+  details: Schema.Array(Schema.String),
+  status: Schema.Literals([
+    "pending",
+    "approved",
+    "applied",
+    "failed",
+    "declined",
+    "expired",
+    "closed",
+  ]),
+  /** The draft a calendar change can be drawn from. */
+  draftId: Schema.optionalKey(Text),
+});
+export type ContextCloudApproval = typeof ContextCloudApproval.Type;
+
+/** Something held for the person until they send it. `version` changes with its content. */
+export const ContextCloudDraft = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("email"),
+    version: Schema.String,
+    fields: EmailDraftFields,
+    /** The lines the body ends with that are a signature, to set apart. */
+    bodySignature: Schema.NullOr(Schema.String),
+    /** A signature kept apart from the body. */
+    signature: Schema.NullOr(Schema.String),
+    status: Schema.Literals(["pending", "sending", "sent"]),
+    error: Schema.NullOr(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("chat"),
+    version: Schema.String,
+    message: ChatMessageView,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("calendar"),
+    version: Schema.String,
+    update: CalendarUpdateView,
+  }),
+]);
+export type ContextCloudDraft = typeof ContextCloudDraft.Type;
+
+const Addresses = Schema.Array(Schema.String).check(Schema.isMaxLength(100));
 
 /** `id` is also what a reply names. */
 export const ContextCloudMessage = Schema.Struct({
@@ -17,6 +69,7 @@ export const ContextCloudMessage = Schema.Struct({
     Schema.Struct({ fileId: Text, name: Text, sizeBytes: Schema.NullOr(Schema.Number) }),
   ),
   reactions: Schema.Array(Schema.Struct({ emoji: Text })),
+  approval: Schema.optionalKey(ContextCloudApproval),
 });
 export type ContextCloudMessage = typeof ContextCloudMessage.Type;
 
@@ -56,8 +109,43 @@ export const ContextCloudRequest = Schema.Union([
   }),
   /** The chat, newest first. `startAfter` is the id of the oldest message already held. */
   Schema.Struct({ type: Schema.Literal("messages"), startAfter: Schema.optionalKey(Text) }),
+  /** The first decision counts, wherever it was made. */
+  Schema.Struct({
+    type: Schema.Literal("decide"),
+    approvalId: Text,
+    decision: Schema.Literals(["approve", "decline"]),
+  }),
+  /** A held email, or (`outbox`) a Slack or Teams message or a calendar change. */
+  Schema.Struct({
+    type: Schema.Literal("draft"),
+    from: Schema.Literals(["email", "outbox"]),
+    id: Text,
+    action: Schema.Literals(["get", "save", "send", "discard", "attach", "detach"]),
+    /** The version on screen: nothing newer is overwritten or sent unseen. */
+    version: Schema.optionalKey(Text),
+    /** For `save`, only what changed. */
+    changes: Schema.optionalKey(
+      Schema.Struct({
+        subject: Schema.optionalKey(Schema.String),
+        body: Schema.optionalKey(Schema.String),
+        to: Schema.optionalKey(Addresses),
+        cc: Schema.optionalKey(Addresses),
+        bcc: Schema.optionalKey(Addresses),
+        text: Schema.optionalKey(Schema.String),
+        broadcast: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+    /** For `attach`. */
+    file: Schema.optionalKey(
+      Schema.Struct({ name: Schema.String, type: Schema.String, data: Schema.Uint8Array }),
+    ),
+    /** For `detach`, one of the draft's own files. */
+    fileId: Schema.optionalKey(Text),
+  }),
   /** Where to listen for a nudge that there is something new. */
   Schema.Struct({ type: Schema.Literal("socket") }),
+  /** Reads a file that goes with a draft, to show it. */
+  Schema.Struct({ type: Schema.Literal("draftFile"), fileId: Text }),
   /** Saves a file the VM sent to the Downloads folder. */
   Schema.Struct({ type: Schema.Literal("file"), fileId: Text, name: Text }),
   Schema.Struct({ type: Schema.Literal("signOut") }),
@@ -69,14 +157,25 @@ export const ContextCloudResult = Schema.Union([
   Schema.Struct({ type: Schema.Literal("signedOut") }),
   Schema.Struct({ type: Schema.Literal("codeSent") }),
   Schema.Struct({ type: Schema.Literal("sent"), message: ContextCloudMessage }),
-  /** What was sent answered a question, so it goes on that message instead of in the chat. */
-  Schema.Struct({ type: Schema.Literal("reacted"), messageId: Text, emoji: Text }),
+  /** How an approval stands after a decision, and the message that asked for it. */
+  Schema.Struct({
+    type: Schema.Literal("approval"),
+    messageId: Text,
+    approval: ContextCloudApproval,
+  }),
   Schema.Struct({
     type: Schema.Literal("messages"),
     messages: Schema.Array(ContextCloudMessage),
     hasMore: Schema.Boolean,
   }),
+  /** Null when it is no longer held. */
+  Schema.Struct({ type: Schema.Literal("draft"), draft: Schema.NullOr(ContextCloudDraft) }),
   Schema.Struct({ type: Schema.Literal("saved") }),
+  Schema.Struct({
+    type: Schema.Literal("draftFile"),
+    mimeType: Schema.String,
+    data: Schema.Uint8Array,
+  }),
   /** `url` carries a short-lived token that can only hear content-free nudges. */
   Schema.Struct({ type: Schema.Literal("socket"), url: Text }),
   Schema.Struct({
