@@ -3,7 +3,7 @@
  * Counsel cloud account the way the iOS app does.
  */
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { CLOUD_MESSAGES_KEY } from "./contextCloudMessages";
+import { claimCloudMessages, CLOUD_MESSAGES_KEY } from "./contextCloudMessages";
 import type {
   ContextCloudProvider,
   ContextCloudRequest,
@@ -163,7 +163,9 @@ export function ContextWhereStep({
   useEffect(() => {
     let left = false;
     void cloud({ type: "status" }).then((result) => {
-      if (!left && result.type === "signedIn") setSignedInAs(result.email);
+      if (left || result.type !== "signedIn") return;
+      claimCloudMessages(result.email);
+      setSignedInAs(result.email);
     });
     return () => {
       left = true;
@@ -188,6 +190,7 @@ export function ContextWhereStep({
         setFailed(result);
         return;
       case "signedIn":
+        claimCloudMessages(result.email);
         setSignedInAs(result.email);
         go({ at: "choose" });
         return;

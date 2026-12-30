@@ -9,6 +9,8 @@ import { useEffect } from "react";
 
 import {
   getLocalStorageItem,
+  removeLocalStorageItem,
+  setLocalStorageItem,
   useLocalStorage,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
@@ -38,6 +40,14 @@ const CloudMessages = Schema.Array(
 /** Marks an attachment as one to fetch from Counsel, not from the server on this Mac. */
 export const CLOUD_FILE_PREFIX = "cloud-";
 const NONE: typeof CloudMessages.Type = [];
+const ACCOUNT_KEY = "context:cloud-messages-account";
+
+/** The kept messages are one account's. Any other that signs in starts empty. */
+export function claimCloudMessages(email: string) {
+  if (getLocalStorageItem(ACCOUNT_KEY, Schema.String) === email) return;
+  removeLocalStorageItem(CLOUD_MESSAGES_KEY);
+  setLocalStorageItem(ACCOUNT_KEY, email, Schema.String);
+}
 
 export function useContextCloudMessages(shown: boolean) {
   const [stored, setStored] = useLocalStorage(CLOUD_MESSAGES_KEY, NONE, CloudMessages);
