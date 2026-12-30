@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useSetupProgress } from "../chat/ContextSetup";
 import { ContextWhereStep, type ContextCloud } from "../chat/ContextWhereStep";
-import { claimCloudMessages } from "../chat/contextCloudMessages";
+import { claimCloudMessages, clearCloudMessages } from "../chat/contextCloudMessages";
+import { Button } from "../ui/button";
 import { Dialog, DialogPanel, DialogPopup } from "../ui/dialog";
+import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -51,6 +53,18 @@ function WhereSection({
     };
   }, [cloud]);
 
+  const signOut = async () => {
+    // The next account must not see this one's messages.
+    clearCloudMessages();
+    await cloud({ type: "signOut" }).catch(() => null);
+    if ((await readAccount()) !== null) {
+      toastManager.add({ type: "error", title: gt`Couldn't sign you out. Try again.` });
+      return;
+    }
+    // Back to this Mac's chat, or to setup where there is none.
+    setProgress(({ where: _, ...now }) => now);
+  };
+
   const run = (next: "local" | "cloud") => setProgress((now) => ({ ...now, where: next }));
   const toCloud = async () => {
     const account = await readAccount();
@@ -71,7 +85,6 @@ function WhereSection({
             ? gt`Your main chat is in the cloud. The one on this Mac is kept for when you switch back.`
             : gt`Your main chat runs on this Mac with your own AI accounts.`
         }
-        status={where === "cloud" && email !== null ? gt`Signed in as ${{ email }}.` : undefined}
         control={
           <ToggleGroup
             aria-label={gt`Where Context runs`}
@@ -86,6 +99,17 @@ function WhereSection({
           </ToggleGroup>
         }
       />
+      {email === null ? null : (
+        <SettingsRow
+          {...setting("context-account")}
+          description={gt`Signed in as ${{ email }}.`}
+          control={
+            <Button size="sm" variant="outline" onClick={() => void signOut()}>
+              {gt`Sign out`}
+            </Button>
+          }
+        />
+      )}
       <Dialog open={signingIn} onOpenChange={setSigningIn}>
         <DialogPopup className="max-w-md" aria-label={gt`Sign in to Context`}>
           <DialogPanel>

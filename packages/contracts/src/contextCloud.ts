@@ -92,6 +92,10 @@ export const ContextCloudChannel = Schema.Struct({
 });
 export type ContextCloudChannel = typeof ContextCloudChannel.Type;
 
+/** Empty text is the default line. */
+export const ContextCloudSignature = Schema.Struct({ enabled: Schema.Boolean, text: Text });
+export type ContextCloudSignature = typeof ContextCloudSignature.Type;
+
 export const ContextCloudProvider = Schema.Literals(["google", "microsoft"]);
 export type ContextCloudProvider = typeof ContextCloudProvider.Type;
 
@@ -167,6 +171,11 @@ export const ContextCloudRequest = Schema.Union([
     platform: ChatMessagePlatform,
     query: Schema.String.check(Schema.isMaxLength(40)),
   }),
+  /** The signature on email drafts; `save` changes it. */
+  Schema.Struct({
+    type: Schema.Literal("signature"),
+    save: Schema.optionalKey(ContextCloudSignature),
+  }),
   /** Where to listen for a nudge that there is something new. */
   Schema.Struct({ type: Schema.Literal("socket") }),
   /** Reads a file that goes with a draft, to show it. */
@@ -201,6 +210,7 @@ export const ContextCloudResult = Schema.Union([
     type: Schema.Literal("channels"),
     channels: Schema.Array(ContextCloudChannel),
   }),
+  Schema.Struct({ type: Schema.Literal("signature"), signature: ContextCloudSignature }),
   Schema.Struct({ type: Schema.Literal("saved") }),
   Schema.Struct({
     type: Schema.Literal("draftFile"),

@@ -313,6 +313,10 @@ const readChannels = Schema.decodeUnknownSync(
   }),
 );
 
+const readSignature = Schema.decodeUnknownSync(
+  Schema.Struct({ enabled: Schema.Boolean, signature: Schema.String }),
+);
+
 /** How long a send is followed. */
 const SEND_FOLLOW_MS = 45_000;
 
@@ -468,6 +472,18 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
           ...person,
           imageUrl: image_url,
         })),
+      };
+    }
+    case "signature": {
+      const url = new URL("/api/v1/ios/mobile-signature", host.apiUrl || DEFAULT_API_URL);
+      const { save } = request;
+      const body = save === undefined ? null : { enabled: save.enabled, signature: save.text };
+      const stored = readSignature(
+        await call(url, body, await accessToken(host), body === null ? "GET" : "PUT"),
+      );
+      return {
+        type: "signature",
+        signature: { enabled: stored.enabled, text: stored.signature },
       };
     }
     case "socket": {
