@@ -6,6 +6,20 @@ import * as Schema from "effect/Schema";
 
 const Text = Schema.String.check(Schema.isMaxLength(4_096));
 
+/** `id` is also what a reply names. */
+export const ContextCloudMessage = Schema.Struct({
+  id: Text,
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String,
+  createdAt: Text,
+  replyToId: Schema.NullOr(Text),
+  files: Schema.Array(
+    Schema.Struct({ fileId: Text, name: Text, sizeBytes: Schema.NullOr(Schema.Number) }),
+  ),
+  reactions: Schema.Array(Schema.Struct({ emoji: Text })),
+});
+export type ContextCloudMessage = typeof ContextCloudMessage.Type;
+
 export const ContextCloudProvider = Schema.Literals(["google", "microsoft"]);
 export type ContextCloudProvider = typeof ContextCloudProvider.Type;
 
@@ -38,10 +52,10 @@ export const ContextCloudRequest = Schema.Union([
     type: Schema.Literal("send"),
     id: Text,
     text: Schema.String.check(Schema.isMaxLength(20_000)),
-    replyToRef: Schema.optionalKey(Text),
+    replyToId: Schema.optionalKey(Text),
   }),
-  /** What their VM has sent them lately. */
-  Schema.Struct({ type: Schema.Literal("messages") }),
+  /** The chat, newest first. `startAfter` is the id of the oldest message already held. */
+  Schema.Struct({ type: Schema.Literal("messages"), startAfter: Schema.optionalKey(Text) }),
   /** Where to listen for a nudge that there is something new. */
   Schema.Struct({ type: Schema.Literal("socket") }),
   /** Saves a file the VM sent to the Downloads folder. */
@@ -54,22 +68,11 @@ export const ContextCloudResult = Schema.Union([
   Schema.Struct({ type: Schema.Literal("signedIn"), email: Schema.String }),
   Schema.Struct({ type: Schema.Literal("signedOut") }),
   Schema.Struct({ type: Schema.Literal("codeSent") }),
-  Schema.Struct({ type: Schema.Literal("sent"), ref: Schema.optionalKey(Text) }),
+  Schema.Struct({ type: Schema.Literal("sent"), message: ContextCloudMessage }),
   Schema.Struct({
     type: Schema.Literal("messages"),
-    messages: Schema.Array(
-      Schema.Struct({
-        id: Text,
-        text: Schema.String,
-        sentAt: Text,
-        ref: Schema.optionalKey(Text),
-        replyToRef: Schema.optionalKey(Text),
-        files: Schema.optionalKey(
-          Schema.Array(Schema.Struct({ fileId: Text, name: Text, sizeBytes: Schema.Number })),
-        ),
-      }),
-    ),
-    reactions: Schema.Array(Schema.Struct({ targetRef: Text, emoji: Text })),
+    messages: Schema.Array(ContextCloudMessage),
+    hasMore: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literal("saved") }),
   /** `url` carries a short-lived token that can only hear content-free nudges. */

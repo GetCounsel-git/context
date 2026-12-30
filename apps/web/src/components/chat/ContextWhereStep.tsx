@@ -2,8 +2,7 @@
  * The first screen of setup in the desktop app: run Context on this computer, or sign in to a
  * Counsel cloud account the way the iOS app does.
  */
-import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { claimCloudMessages, CLOUD_MESSAGES_KEY } from "./contextCloudMessages";
+import { claimCloudMessages, clearCloudMessages } from "./contextCloudMessages";
 import type {
   ContextCloudProvider,
   ContextCloudRequest,
@@ -468,7 +467,7 @@ export function ContextWhereStep({
               tone="muted"
               onClick={() => {
                 // The next account must not see this one's messages.
-                removeLocalStorageItem(CLOUD_MESSAGES_KEY);
+                clearCloudMessages();
                 void send({ type: "signOut" });
               }}
             >

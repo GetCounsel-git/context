@@ -1,11 +1,14 @@
 /**
- * The chat with the Context VM: what was sent from this Mac, and what the VM sent back. The
- * server here never sees either, so the chat keeps them itself.
+ * The chat with the Context VM. The VM keeps the history; the newest part is also kept here, to
+ * show at once and while the VM can't be reached.
  */
 import { MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { ContextCloudMessage } from "@t3tools/contracts/contextCloud";
 import * as Schema from "effect/Schema";
+import { useGT } from "gt-react";
 import { useEffect } from "react";
+import { create } from "zustand";
 
 import {
   getLocalStorageItem,
@@ -15,46 +18,134 @@ import {
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
 import type { ChatMessage } from "../../types";
+import type { MessagesTimelineHistoryControls } from "./MessagesTimeline";
 
-export const CLOUD_MESSAGES_KEY = "context:cloud-messages";
-/** Old ones drop off, so storage can't fill up. */
-const KEPT = 500;
-const CloudMessages = Schema.Array(
-  Schema.Struct({
-    id: MessageId,
-    text: Schema.String,
-    sentAt: Schema.String,
-    fromVm: Schema.optionalKey(Schema.Boolean),
-    /** What the VM calls it, and what it replies to. */
-    ref: Schema.optionalKey(Schema.String),
-    replyToRef: Schema.optionalKey(Schema.String),
-    files: Schema.optionalKey(
-      Schema.Array(
-        Schema.Struct({ fileId: Schema.String, name: Schema.String, sizeBytes: Schema.Number }),
-      ),
-    ),
-    /** What the VM reacted with. */
-    reactions: Schema.optionalKey(Schema.Array(Schema.String)),
-  }),
-);
+export const CLOUD_MESSAGES_KEY = "context:cloud-chat";
+/** Newest ones kept on this Mac; the rest load again on scroll. */
+const KEPT = 200;
+/** Oldest first. */
+const CloudMessages = Schema.Array(ContextCloudMessage);
+type CloudMessages = typeof CloudMessages.Type;
 /** Marks an attachment as one to fetch from Counsel, not from the server on this Mac. */
 export const CLOUD_FILE_PREFIX = "cloud-";
-const NONE: typeof CloudMessages.Type = [];
-const ACCOUNT_KEY = "context:cloud-messages-account";
+const NONE: CloudMessages = [];
+const ACCOUNT_KEY = "context:cloud-chat-account";
+
+/** What was scrolled back to, older than the kept ones, for as long as the window is open. */
+const useOlder = create<{
+  readonly older: CloudMessages;
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly failed: boolean;
+}>(() => ({ older: NONE, hasMore: false, loading: false, failed: false }));
+
+const readKept = () => getLocalStorageItem(CLOUD_MESSAGES_KEY, CloudMessages) ?? NONE;
+
+/** Forgets the chat, here and on disk. */
+export function clearCloudMessages() {
+  removeLocalStorageItem(CLOUD_MESSAGES_KEY);
+  useOlder.setState(useOlder.getInitialState(), true);
+}
 
 /** The kept messages are one account's. Any other that signs in starts empty. */
 export function claimCloudMessages(email: string) {
   if (getLocalStorageItem(ACCOUNT_KEY, Schema.String) === email) return;
-  removeLocalStorageItem(CLOUD_MESSAGES_KEY);
+  clearCloudMessages();
   setLocalStorageItem(ACCOUNT_KEY, email, Schema.String);
 }
 
+/** An id is the time the message was given it, with `#2` and on within one millisecond. */
+const byId = (a: ContextCloudMessage, b: ContextCloudMessage) => {
+  const [aTime = "", aOrder = "1"] = a.id.split("#");
+  const [bTime = "", bOrder = "1"] = b.id.split("#");
+  return aTime.localeCompare(bTime) || Number(aOrder) - Number(bOrder);
+};
+
+/** The later list wins for a message in both: it is the VM's latest word on its reactions. */
+const merge = (...lists: ReadonlyArray<CloudMessages>): CloudMessages =>
+  [...new Map(lists.flat().map((message) => [message.id, message])).values()].toSorted(byId);
+
+function keep(messages: CloudMessages) {
+  const kept = messages.slice(-KEPT);
+  if (messages.length > KEPT) {
+    useOlder.setState(({ older, hasMore }) => ({
+      older: merge(older, messages.slice(0, -KEPT)),
+      hasMore: older.length === 0 || hasMore,
+    }));
+  }
+  writeLocalStorageValue<CloudMessages, typeof CloudMessages.Encoded>(
+    CLOUD_MESSAGES_KEY,
+    kept,
+    NONE,
+    CloudMessages,
+  );
+}
+
+/** Whether the VM knows this message, so that a reply can name it. */
+export const isCloudMessage = (id: string) =>
+  [...useOlder.getState().older, ...readKept()].some((message) => message.id === id);
+
+/** Adds one just sent from here. */
+export const addCloudMessage = (message: ContextCloudMessage) => keep(merge(readKept(), [message]));
+
+/** Takes the newest page. After a long time away it may not reach back to what is kept. */
+function takeNewest(page: CloudMessages, hasMore: boolean) {
+  const kept = readKept();
+  const known = new Set(kept.map((message) => message.id));
+  if (hasMore && !page.some((message) => known.has(message.id))) {
+    // What is kept would leave a gap in the middle, so it loads again on scroll.
+    useOlder.setState({ older: NONE, hasMore: true });
+    keep(
+      merge(
+        page,
+        kept.filter((message) => page[0] !== undefined && byId(message, page[0]) > 0),
+      ),
+    );
+    return;
+  }
+  const oldest = page.at(-1);
+  const reachesPast = oldest !== undefined && kept[0] !== undefined && byId(kept[0], oldest) < 0;
+  useOlder.setState((now) => ({
+    // Unknown until asked, when more is held than this page covers.
+    hasMore: now.older.length > 0 ? now.hasMore : hasMore || reachesPast,
+  }));
+  keep(merge(kept, page));
+}
+
+async function loadOlder() {
+  const cloud = window.desktopBridge?.contextCloud;
+  const { older, loading } = useOlder.getState();
+  const oldest = older[0] ?? readKept()[0];
+  if (cloud === undefined || loading || oldest === undefined) return;
+  useOlder.setState({ loading: true, failed: false });
+  const result = await cloud({ type: "messages", startAfter: oldest.id }).catch(() => null);
+  const now = useOlder.getState();
+  // Signed out, or the chat started over, while this was on its way.
+  if (!now.loading || (now.older[0] ?? readKept()[0])?.id !== oldest.id) {
+    useOlder.setState({ loading: false });
+    return;
+  }
+  if (result?.type !== "messages") {
+    useOlder.setState({ loading: false, failed: true });
+    return;
+  }
+  useOlder.setState({
+    older: merge(now.older, result.messages),
+    hasMore: result.hasMore,
+    loading: false,
+  });
+}
+
 export function useContextCloudMessages(shown: boolean) {
-  const [stored, setStored] = useLocalStorage(CLOUD_MESSAGES_KEY, NONE, CloudMessages);
-  const messages: ChatMessage[] = (shown ? stored : NONE).map(
-    ({ id, text, sentAt, fromVm, replyToRef, files, reactions }) => ({
-      id,
-      ...(files === undefined
+  const gt = useGT();
+  const [kept] = useLocalStorage(CLOUD_MESSAGES_KEY, NONE, CloudMessages);
+  const { older, hasMore, loading, failed } = useOlder();
+  const all = shown ? merge(older, kept) : NONE;
+  const ids = new Set(all.map((message) => message.id));
+  const messages: ChatMessage[] = all.map(
+    ({ id, role, text, createdAt, replyToId, files, reactions }) => ({
+      id: MessageId.make(id),
+      ...(files.length === 0
         ? {}
         : {
             attachments: files.map((file) => ({
@@ -62,38 +153,39 @@ export function useContextCloudMessages(shown: boolean) {
               id: ChatAttachmentId.make(`${CLOUD_FILE_PREFIX}${file.fileId}`),
               name: file.name,
               mimeType: "application/octet-stream",
-              sizeBytes: file.sizeBytes,
+              sizeBytes: file.sizeBytes ?? 0,
             })),
           }),
       cloud: {
-        reactions,
-        answers:
-          replyToRef === undefined
-            ? undefined
-            : stored.find((other) => other.ref === replyToRef)?.id,
+        // An empty list would still cut out the place for a badge.
+        reactions: reactions.length === 0 ? undefined : reactions.map(({ emoji }) => emoji),
+        answers: replyToId !== null && ids.has(replyToId) ? MessageId.make(replyToId) : undefined,
       },
-      role: fromVm ? "assistant" : "user",
+      role,
       text,
       // The chat shows only the last reply of a run, so each of these counts as its own.
-      runId: fromVm ? RunId.make(`cloud:${id}`) : null,
-      createdAt: sentAt,
-      updatedAt: sentAt,
+      runId: role === "assistant" ? RunId.make(`cloud:${id}`) : null,
+      createdAt,
+      updatedAt: createdAt,
       streaming: false,
     }),
   );
-  const add = (sent: { id: string; text: string; ref?: string; replyToRef?: string }) =>
-    setStored((now) =>
-      [...now, { ...sent, id: MessageId.make(sent.id), sentAt: new Date().toISOString() }].slice(
-        -KEPT,
-      ),
-    );
-  /** What the VM calls a message shown here, to reply to it. */
-  const refOf = (id: string) => stored.find((message) => message.id === id)?.ref;
-  return { messages, add, refOf };
+  const history: MessagesTimelineHistoryControls | undefined =
+    shown && all.length > 0 && (hasMore || failed)
+      ? {
+          hasMoreHistory: hasMore,
+          loading,
+          error: failed ? gt`Couldn't reach Context. Try again.` : null,
+          onLoadEarlier: () => void loadOlder(),
+        }
+      : undefined;
+  return { messages, history };
 }
 
 /** A send is finished on the VM a moment after the nudge, so it is asked for twice. */
 const AFTER_NUDGE_MS = [1_500, 8_000];
+/** A VM that is waking up may not answer the first time. */
+const RETRY_MS = 10_000;
 
 /** While `active`, listens for nudges and adds what the VM sent to the chat. */
 export function useContextCloudInbox(active: boolean) {
@@ -112,36 +204,11 @@ export function useContextCloudInbox(active: boolean) {
       }, ms);
       timers.add(timer);
     };
-    const fetchNew = async () => {
+    const fetchNew = async (retries = 0) => {
       const result = await cloud({ type: "messages" }).catch(() => null);
-      if (stopped || result?.type !== "messages") return;
-      const now = getLocalStorageItem(CLOUD_MESSAGES_KEY, CloudMessages) ?? NONE;
-      // Only what came after this chat began: older ones belong to their other chats.
-      const since = now[0]?.sentAt;
-      if (since === undefined) return;
-      const known = new Set<string>(now.map((message) => message.id));
-      const added = result.messages
-        .filter((message) => !known.has(message.id) && message.sentAt > since)
-        .map((message) => ({ ...message, id: MessageId.make(message.id), fromVm: true }));
-      let reacted = false;
-      const all: typeof CloudMessages.Type = [...now, ...added];
-      const merged = all.map((message) => {
-        const emoji = result.reactions.flatMap((reaction) =>
-          reaction.targetRef === message.ref ? [reaction.emoji] : [],
-        );
-        const fresh = emoji.filter((one) => !message.reactions?.includes(one));
-        if (fresh.length === 0) return message;
-        reacted = true;
-        return { ...message, reactions: [...new Set([...(message.reactions ?? []), ...fresh])] };
-      });
-      if (added.length === 0 && !reacted) return;
-      const sorted = merged.toSorted((a, b) => a.sentAt.localeCompare(b.sentAt));
-      writeLocalStorageValue<typeof CloudMessages.Type, typeof CloudMessages.Encoded>(
-        CLOUD_MESSAGES_KEY,
-        sorted.slice(-KEPT),
-        NONE,
-        CloudMessages,
-      );
+      if (stopped) return;
+      if (result?.type === "messages") takeNewest(result.messages, result.hasMore);
+      else if (retries > 0) later(RETRY_MS, () => void fetchNew(retries - 1));
     };
     const connect = async () => {
       const result = await cloud({ type: "socket" }).catch(() => null);
@@ -154,7 +221,7 @@ export function useContextCloudInbox(active: boolean) {
       socket = new WebSocket(result.url);
       socket.addEventListener("open", () => {
         pause = 1_000;
-        void fetchNew();
+        void fetchNew(6);
       });
       socket.addEventListener("message", (event) => {
         if (!String(event.data).includes('"context_message_sent"')) return;

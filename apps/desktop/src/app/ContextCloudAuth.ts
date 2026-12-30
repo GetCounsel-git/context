@@ -6,7 +6,12 @@
 /* oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/extends-native-error, effecttsgo/global-date -- this module is not Effect code */
 import * as NodeCrypto from "node:crypto";
 
-import type { ContextCloudRequest, ContextCloudResult } from "@t3tools/contracts/contextCloud";
+import type {
+  ContextCloudMessage,
+  ContextCloudRequest,
+  ContextCloudResult,
+} from "@t3tools/contracts/contextCloud";
+import * as Schema from "effect/Schema";
 
 const DEFAULT_API_URL = "https://platform.getcounsel.co";
 const CALLBACK_TIMEOUT_MS = 5 * 60_000;
@@ -196,44 +201,56 @@ async function accessToken(host: CloudAuthHost) {
   return token;
 }
 
-const isSentFile = (file: unknown): file is { fileId: string; name: string; sizeBytes: number } => {
-  const { fileId, name, sizeBytes } = (file ?? {}) as Record<string, unknown>;
-  return typeof fileId === "string" && typeof name === "string" && typeof sizeBytes === "number";
+const MESSAGES_PATH = "/api/v1/ios/context-vm/messages";
+const PAGE_SIZE = 50;
+
+/** Counsel's `context_message`. */
+const readMessage = Schema.decodeUnknownSync(
+  Schema.Struct({
+    id: Schema.String,
+    role: Schema.Literals(["user", "assistant"]),
+    text: Schema.String,
+    created_at: Schema.String,
+    reply_to_id: Schema.NullOr(Schema.String),
+    files: Schema.Array(
+      Schema.Struct({
+        file_id: Schema.String,
+        name: Schema.String,
+        size_bytes: Schema.NullOr(Schema.Number),
+      }),
+    ),
+    reactions: Schema.Array(Schema.Struct({ emoji: Schema.String })),
+  }),
+);
+
+const toMessage = (payload: unknown): ContextCloudMessage => {
+  const { id, role, text, created_at, reply_to_id, files, reactions } = readMessage(payload);
+  return {
+    id,
+    role,
+    text,
+    createdAt: created_at,
+    replyToId: reply_to_id,
+    files: files.map(({ file_id, name, size_bytes }) => ({
+      fileId: file_id,
+      name,
+      sizeBytes: size_bytes,
+    })),
+    reactions,
+  };
 };
 
 async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudResult> {
   switch (request.type) {
     case "messages": {
-      const url = new URL("/api/v1/ios/context-vm/messages", host.apiUrl || DEFAULT_API_URL);
-      const payload = await call(url, null, await accessToken(host));
-      const list = Array.isArray(payload.messages) ? payload.messages : [];
-      const messages = list.flatMap((item) => {
-        const { id, text, sentAt, ref, replyToRef, files } = (item ?? {}) as Record<
-          string,
-          unknown
-        >;
-        if (typeof id !== "string" || typeof text !== "string" || typeof sentAt !== "string")
-          return [];
-        return [
-          {
-            id,
-            text,
-            sentAt,
-            ...(typeof ref === "string" ? { ref } : {}),
-            ...(typeof replyToRef === "string" ? { replyToRef } : {}),
-            ...(Array.isArray(files) ? { files: files.filter(isSentFile) } : {}),
-          },
-        ];
-      });
-      const reactions = (Array.isArray(payload.reactions) ? payload.reactions : []).flatMap(
-        (item) => {
-          const { targetRef, emoji } = (item ?? {}) as Record<string, unknown>;
-          return typeof targetRef === "string" && typeof emoji === "string"
-            ? [{ targetRef, emoji }]
-            : [];
-        },
-      );
-      return { type: "messages", messages, reactions };
+      const url = new URL(MESSAGES_PATH, host.apiUrl || DEFAULT_API_URL);
+      url.searchParams.set("limit", String(PAGE_SIZE));
+      if (request.startAfter !== undefined) {
+        url.searchParams.set("start_after", request.startAfter);
+      }
+      const { data, has_more } = await call(url, null, await accessToken(host));
+      if (!Array.isArray(data)) throw new Error("Counsel's answer had no messages");
+      return { type: "messages", messages: data.map(toMessage), hasMore: has_more === true };
     }
     case "file": {
       const url = new URL(
@@ -256,14 +273,13 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
       return { type: "socket", url: socket.href };
     }
     case "send": {
-      const url = new URL("/api/v1/ios/context-vm/messages", host.apiUrl || DEFAULT_API_URL);
       const body = {
         id: request.id,
         text: request.text,
-        ...(request.replyToRef === undefined ? {} : { replyToRef: request.replyToRef }),
+        ...(request.replyToId === undefined ? {} : { reply_to_id: request.replyToId }),
       };
-      const { messageRef } = await call(url, body, await accessToken(host));
-      return { type: "sent", ...(typeof messageRef === "string" ? { ref: messageRef } : {}) };
+      const url = new URL(MESSAGES_PATH, host.apiUrl || DEFAULT_API_URL);
+      return { type: "sent", message: toMessage(await call(url, body, await accessToken(host))) };
     }
     case "provider":
       return signInWithProvider(host, request.provider);

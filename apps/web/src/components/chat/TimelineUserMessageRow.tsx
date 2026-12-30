@@ -234,7 +234,8 @@ function UserFileCard({
           ) : (
             <>
               {!isElectron && !pastedText && `${extension} · `}
-              {formatBytes(file.sizeBytes)}
+              {/* A file sent from another chat comes without its size. */}
+              {file.sizeBytes > 0 && formatBytes(file.sizeBytes)}
             </>
           )}
         </span>

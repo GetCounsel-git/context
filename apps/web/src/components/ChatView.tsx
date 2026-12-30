@@ -2006,6 +2006,7 @@ export default function ChatView(props: ChatViewProps) {
   // This window's own copies come first: they hold image previews. The rest were sent before a
   // reload or chat switch, or from another device.
   const cloudMessages = useContextCloudMessages(mainChat);
+  const historyControls = cloudMessages.history ?? threadHistoryControls;
   const sentHereIds = new Set(optimisticUserMessages.map((message) => message.id));
   const timelineEntriesInput = {
     sideChat: !mainChat,
@@ -3870,11 +3871,7 @@ export default function ChatView(props: ChatViewProps) {
   const sendToCloud = useContextCloudSend(mainChat ? routeThreadRef : null, {
     promptRef,
     draftTarget: composerDraftTarget,
-    refOf: cloudMessages.refOf,
-    onDelivered: (sent) => {
-      cloudMessages.add(sent);
-      scrollToEnd(true);
-    },
+    onDelivered: () => scrollToEnd(true),
     onSent: () => composerRef.current?.resetCursorState(),
   });
   const onComposerSendStable = useStableCallback(sendToCloud ?? onSend);
@@ -4581,9 +4578,7 @@ export default function ChatView(props: ChatViewProps) {
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
-                  {...(threadHistoryControls === undefined
-                    ? {}
-                    : { historyControls: threadHistoryControls })}
+                  {...(historyControls === undefined ? {} : { historyControls })}
                 />
               </ThreadWorkspaceMutationIdProvider>
 
