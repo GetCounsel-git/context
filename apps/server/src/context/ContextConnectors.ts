@@ -218,7 +218,7 @@ export const make = Effect.gen(function* () {
         ),
         environment: withCodexSqliteHome(layout, environment),
       },
-      (client) =>
+      ({ client }) =>
         Effect.gen(function* () {
           const { account } = yield* client.request("account/read", {});
           if (!account) return only("signed_out");

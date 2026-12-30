@@ -121,7 +121,6 @@ const MemoryReadTool = Tool.make("memory_read", {
   failureMode: "return",
   dependencies: [
     McpInvocationContext.McpInvocationContext,
-    ContextRuntimeService,
     ThreadManagementService.ThreadManagementService,
   ],
 })
@@ -186,7 +185,6 @@ const MemoryConsolidateTool = Tool.make("memory_consolidate", {
   failureMode: "return",
   dependencies: [
     McpInvocationContext.McpInvocationContext,
-    ContextRuntimeService,
     ThreadManagementService.ThreadManagementService,
     ProjectService.ProjectService,
   ],
@@ -212,7 +210,14 @@ export const layer = McpToolAccess.toLayer(ContextToolkit, {
   forward_user_message: McpToolAccess.actsAsCaller(forwardUserMessage),
   memory_read: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
-      const runtime = yield* ContextRuntimeService;
+      const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
+      if (Option.isNone(runtimeOption)) {
+        return yield* failWith(
+          "capability_denied",
+          "Built-in memory_read is only available in Context Mode.",
+        );
+      }
+      const runtime = runtimeOption.value;
       if (!(yield* runtime.isMemoryOwnedByT3)) {
         return yield* failWith(
           "capability_denied",
@@ -265,7 +270,14 @@ export const layer = McpToolAccess.toLayer(ContextToolkit, {
   memory_consolidate: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
-      const runtime = yield* ContextRuntimeService;
+      const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
+      if (Option.isNone(runtimeOption)) {
+        return yield* failWith(
+          "capability_denied",
+          "Built-in memory consolidation is only available in Context Mode.",
+        );
+      }
+      const runtime = runtimeOption.value;
       if (!(yield* runtime.isMemoryOwnedByT3)) {
         return yield* failWith(
           "capability_denied",
