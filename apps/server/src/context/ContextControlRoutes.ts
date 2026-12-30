@@ -500,29 +500,28 @@ const runtimeSyncRoute = route(
     if (Option.isNone(runtimeOption)) {
       return fail(503, "context_runtime_unavailable", "Context runtime service is unavailable.");
     }
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
-    if (serverSettings.reloadFromDisk !== undefined) {
-      yield* serverSettings.reloadFromDisk.pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to reload server settings from disk during runtime sync", {
-            cause,
-          }),
-        ),
-      );
-    }
     const runtime = runtimeOption.value;
-    const kernelOwnership = yield* runtime.getKernelOwnership;
-    const bootstrapResult = yield* runtime.bootstrapWorkspace;
-    yield* recordBootContextSkillsDir().pipe(Effect.ignore);
-    const syncedScheduleIds = yield* syncBuiltInSchedules();
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const threads = yield* ThreadManagement.ThreadManagementService;
-    yield* runtime.syncCoordinatorMemory(threads).pipe(Effect.ignore);
-    return json({
-      ok: true,
-      kernelOwnership,
-      syncedSkills: bootstrapResult?.syncedSkills ?? [],
-      syncedScheduleIds,
-    });
+    return yield* runtime.withSyncLock(
+      Effect.gen(function* () {
+        const freshSettings =
+          serverSettings.reloadFromDisk !== undefined
+            ? yield* serverSettings.reloadFromDisk
+            : yield* serverSettings.getSettings;
+        const kernelOwnership = resolveContextKernelOwnership(freshSettings);
+        const bootstrapResult = yield* runtime.bootstrapWorkspace(freshSettings);
+        yield* recordBootContextSkillsDir().pipe(Effect.ignore);
+        const syncedScheduleIds = yield* syncBuiltInSchedules(freshSettings);
+        yield* runtime.syncCoordinatorMemory(threads, freshSettings);
+        return json({
+          ok: true,
+          kernelOwnership,
+          syncedSkills: bootstrapResult?.syncedSkills ?? [],
+          syncedScheduleIds,
+        });
+      }),
+    );
   }),
 );
 

@@ -33,6 +33,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -53,14 +54,17 @@ import {
   ensureContextScheduleFolder,
   isContextGitHubAuthenticated,
   isContextWatchdogManagedTask,
+  setContextMemoryOwnedByT3,
 } from "./ContextMode.ts";
 
 const KV_SEED_KEY = "local_memory_consolidation_seed";
 const KV_SEEDED_TASKS_KEY = "local_seeded_builtin_task_ids";
 const KV_PROMPT_HASHES_KEY = "builtin_schedule_prompt_hashes";
 const KV_MEMORY_SYNC_VERSION_KEY = "memory_sync_delivered_version";
+const KV_CONSOLIDATION_SUSPENDED_KEY = "consolidation_suspended_for_external_memory";
+const CUSTOM_PROMPT_SENTINEL = "custom";
 
-class ContextBootstrapError extends Schema.TaggedError<ContextBootstrapError>()(
+export class ContextBootstrapError extends Schema.TaggedError<ContextBootstrapError>()(
   "ContextBootstrapError",
   { cause: Schema.Defect() },
 ) {}
@@ -86,15 +90,17 @@ export interface ContextRuntimeServiceShape {
   readonly isWorkspaceOwnedByT3: Effect.Effect<boolean>;
   readonly isBuiltInSchedulesOwnedByT3: Effect.Effect<boolean>;
   readonly getKernelOwnership: Effect.Effect<ContextKernelOwnership>;
-  readonly ensureMemoryInitialized: Effect.Effect<void>;
-  readonly bootstrapWorkspace: Effect.Effect<BootstrapWorkspaceResult | null>;
-  /** @deprecated Alias for `bootstrapWorkspace`. */
-  readonly bootstrapLocalWorkspace: Effect.Effect<void>;
+  readonly ensureMemoryInitialized: (settings?: ServerSettingsValue) => Effect.Effect<void>;
+  readonly bootstrapWorkspace: (
+    settings?: ServerSettingsValue,
+  ) => Effect.Effect<BootstrapWorkspaceResult | null, ContextBootstrapError>;
+  readonly withSyncLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   readonly syncCoordinatorMemory: (
     threads: Pick<
       ThreadManagement.ThreadManagementService["Service"],
       "getThreadShell" | "sendToThread"
     >,
+    settings?: ServerSettingsValue,
   ) => Effect.Effect<CoordinatorMemorySyncResult>;
 }
 
@@ -116,8 +122,9 @@ function normalizeLegacyTitle(title: string): string {
 }
 
 /**
- * Matches a built-in schedule definition to an existing task by exact `taskId` first, then by
- * legacy hosted title/wall-time so cutting over from external scheduling never duplicates tasks.
+ * Matches a built-in schedule definition to an existing task by exact `taskId` first, then (for
+ * Scout tasks only) by legacy `scheduled-task:context-*` title/wall-time so cutting over from
+ * external scheduling never duplicates tasks or adopts non-canonical consolidation IDs.
  */
 function findMatchingExistingBuiltInTask(
   def: BuiltInScheduledTaskDefinition,
@@ -126,6 +133,12 @@ function findMatchingExistingBuiltInTask(
 ): ScheduledTask | undefined {
   const byId = existingList.find((task) => task.id === def.taskId && !claimedIds.has(task.id));
   if (byId !== undefined) return byId;
+
+  // Never adopt a non-canonical ID for Memory consolidation: MCP visibility and handler guards
+  // require exact `MEMORY_CONSOLIDATION_TASK_ID` and canonical schedule folder provenance.
+  if (def.taskId === MEMORY_CONSOLIDATION_TASK_ID) {
+    return undefined;
+  }
 
   const isFreshBuiltInCandidate = (task: ScheduledTask): boolean =>
     !claimedIds.has(task.id) &&
@@ -159,26 +172,40 @@ function findMatchingExistingBuiltInTask(
         task.schedule.timeOfDay === targetTime,
     );
   }
-  if (def.taskId === MEMORY_CONSOLIDATION_TASK_ID) {
-    return existingList.find(
-      (task) =>
-        isFreshBuiltInCandidate(task) &&
-        normalizeLegacyTitle(task.title) === "memory consolidation",
-    );
-  }
   return undefined;
 }
 
 /**
- * Seeds and reconciles built-in Context schedules (Memory consolidation, Morning Brief,
- * Blind spots, and 5 Ambient check slots) whenever `builtInSchedulesOwner === "t3"`.
- * Respects user deletions, preserves user `enabled`/schedule/`modelSelection` customizations,
- * adopts pre-existing hosted tasks without duplication, and refreshes unmodified prompts on revision changes.
+ * True only when a pre-existing built-in task still looks unedited by the user (server-authored
+ * and matching known shipped Scout or Memory consolidation prompt headers).
+ */
+function isUneditedShippedBuiltInTask(
+  def: BuiltInScheduledTaskDefinition,
+  existing: ScheduledTask,
+): boolean {
+  if (existing.creationSource !== "server" || existing.createdBy === "user") {
+    return false;
+  }
+  const prompt = existing.prompt.trimStart();
+  if (!prompt.startsWith("<context_schedule_env ")) {
+    return false;
+  }
+  if (def.taskId === MEMORY_CONSOLIDATION_TASK_ID) {
+    return prompt.includes("Memory consolidation");
+  }
+  return prompt.includes("You are Scout ");
+}
+
+/**
+ * Seeds and reconciles built-in Context schedules whenever `builtInSchedulesOwner === "t3"`.
+ * Accepts an optional validated `ServerSettings` snapshot so multi-phase sync sees one consistent view.
  */
 export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltInSchedules")(
-  function* () {
+  function* (providedSettings?: ServerSettingsValue) {
     const serverSettings = yield* ServerSettings.ServerSettingsService;
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    const settings =
+      providedSettings ??
+      (yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)));
     if (resolveContextBuiltInSchedulesOwner(settings) !== "t3") {
       return [] as ReadonlyArray<string>;
     }
@@ -193,6 +220,7 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
     const threads = yield* ThreadManagement.ThreadManagementService;
     const random = yield* SecureRandom.SecureRandom;
     const memoryOwnedByT3 = resolveContextMemoryOwner(settings) === "t3";
+    const runtimeMode = IS_LOCAL_CONTEXT_MODE ? ("local" as const) : ("hosted" as const);
 
     const readKv = (key: string) =>
       sql<{ readonly value: string }>`SELECT value FROM context_kv WHERE key = ${key}`.pipe(
@@ -211,13 +239,13 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
         ON CONFLICT(key) DO UPDATE SET
           value = excluded.value,
           updated_at = excluded.updated_at
-      `.pipe(Effect.ignore);
+      `;
     });
 
     let seed = yield* readKv(KV_SEED_KEY);
     if (!seed) {
       seed = newMemoryConsolidationSeed();
-      yield* writeKv(KV_SEED_KEY, seed);
+      yield* writeKv(KV_SEED_KEY, seed).pipe(Effect.ignore);
     }
 
     const previouslySeededRaw = yield* readKv(KV_SEEDED_TASKS_KEY);
@@ -234,6 +262,35 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
         : {}),
     };
 
+    const existingList = yield* scheduledTasks.list().pipe(
+      Effect.map((res) => res.tasks),
+      Effect.orElseSucceed(() => []),
+    );
+
+    // If memory ownership flipped to `external`, suspend a previously seeded consolidation task
+    // without losing whether the user had it enabled so flipping back to `t3` restores cleanly.
+    const existingConsolidation = existingList.find((t) => t.id === MEMORY_CONSOLIDATION_TASK_ID);
+    const wasSuspended = (yield* readKv(KV_CONSOLIDATION_SUSPENDED_KEY)) === "1";
+    if (!memoryOwnedByT3 && existingConsolidation?.enabled === true) {
+      yield* scheduledTasks.setEnabled({ id: existingConsolidation.id, enabled: false }).pipe(
+        Effect.andThen(writeKv(KV_CONSOLIDATION_SUSPENDED_KEY, "1")),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to suspend consolidation task for external memory owner", {
+            cause,
+          }),
+        ),
+      );
+    } else if (memoryOwnedByT3 && wasSuspended && existingConsolidation !== undefined) {
+      yield* scheduledTasks.setEnabled({ id: existingConsolidation.id, enabled: true }).pipe(
+        Effect.andThen(writeKv(KV_CONSOLIDATION_SUSPENDED_KEY, "0")),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to restore consolidation task for t3 memory owner", {
+            cause,
+          }),
+        ),
+      );
+    }
+
     const coordinatorShell = yield* threads
       .getThreadShell(CONTEXT_COORDINATOR_THREAD_ID)
       .pipe(Effect.orElseSucceed(() => null));
@@ -243,12 +300,9 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
       workspacesRoot: contextWorkspacesRoot(),
       memoryDir: memoryDirForWorkspacesRoot(contextWorkspacesRoot()),
       memoryConsolidationSeed: seed,
+      runtimeMode,
     }).filter((def) => memoryOwnedByT3 || def.taskId !== MEMORY_CONSOLIDATION_TASK_ID);
 
-    const existingList = yield* scheduledTasks.list().pipe(
-      Effect.map((res) => res.tasks),
-      Effect.orElseSucceed(() => []),
-    );
     const claimedExistingIds = new Set<string>();
     const syncedScheduleIds: string[] = [];
     let seededChanged = false;
@@ -276,12 +330,23 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
           continue;
         }
 
-        // Update prompt only when it has not been customized since our last sync (or on first
-        // adoption from an external scheduler), preserving enabled state, schedule, and model.
-        if (
-          (lastSyncedHash === undefined || currentHash === lastSyncedHash) &&
-          existing.schedule.type !== "webhook"
-        ) {
+        if (lastSyncedHash === CUSTOM_PROMPT_SENTINEL) {
+          continue;
+        }
+
+        const eligibleForRefresh =
+          lastSyncedHash !== undefined
+            ? currentHash === lastSyncedHash
+            : isUneditedShippedBuiltInTask(def, existing);
+
+        if (!eligibleForRefresh) {
+          // Preserve hand-edited or unknown-provenance prompts permanently.
+          promptHashes[existing.id] = CUSTOM_PROMPT_SENTINEL;
+          hashesChanged = true;
+          continue;
+        }
+
+        if (existing.schedule.type !== "webhook") {
           const updated = yield* scheduledTasks
             .upsert({
               id: existing.id,
@@ -356,6 +421,7 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
       const created = yield* scheduledTasks
         .upsert({
           commandId: CommandId.make(def.commandId),
+          expectedUpdatedAt: null,
           projectId: bootstrapped.value.project.id,
           title: def.title,
           prompt: def.prompt,
@@ -410,13 +476,21 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
     if (seededChanged) {
       const encoded = encodeStringArrayJson([...previouslySeeded].toSorted());
       if (Option.isSome(encoded)) {
-        yield* writeKv(KV_SEEDED_TASKS_KEY, encoded.value);
+        yield* writeKv(KV_SEEDED_TASKS_KEY, encoded.value).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to persist seeded built-in task IDs", { cause }),
+          ),
+        );
       }
     }
     if (hashesChanged) {
       const encodedHashes = encodeStringRecordJson(promptHashes);
       if (Option.isSome(encodedHashes)) {
-        yield* writeKv(KV_PROMPT_HASHES_KEY, encodedHashes.value);
+        yield* writeKv(KV_PROMPT_HASHES_KEY, encodedHashes.value).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to persist built-in schedule prompt hashes", { cause }),
+          ),
+        );
       }
     }
     if (seededChanged || hashesChanged) {
@@ -427,9 +501,6 @@ export const syncBuiltInSchedules = Effect.fn("ContextRuntimeService.syncBuiltIn
     return syncedScheduleIds as ReadonlyArray<string>;
   },
 );
-
-/** Backward-compatible alias for `syncBuiltInSchedules`. */
-export const seedLocalBuiltInSchedules = () => syncBuiltInSchedules().pipe(Effect.asVoid);
 
 const CALENDAR_HINT =
   "To add, change or cancel a calendar event, use calendar_update_propose; the calendar connectors' write tools are off. A change that reaches anyone outside the user's firm waits for them to confirm it on a card, so say it is ready to confirm, never that it is done; any other change is applied at once, and the tool's result says which happened.";
@@ -458,6 +529,7 @@ const makeContextRuntimeService = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const sql = yield* SqlClient.SqlClient;
   const memorySyncLock = Semaphore.makeUnsafe(1);
+  const runtimeSyncLock = Semaphore.makeUnsafe(1);
 
   const workspacesRoot = contextWorkspacesRoot();
   const memoryDir = memoryDirForWorkspacesRoot(workspacesRoot);
@@ -465,6 +537,21 @@ const makeContextRuntimeService = Effect.gen(function* () {
   const desktopMessaging = new LocalDesktopMessaging({
     workspacesRoot,
   });
+
+  // Prime reactive memory-ownership cache from current settings and keep it live on changes.
+  const initialSettings = yield* serverSettings.getSettings.pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  setContextMemoryOwnedByT3(resolveContextMemoryOwner(initialSettings) === "t3");
+  const changes = yield* serverSettings.subscribeChanges;
+  yield* changes.pipe(
+    Stream.runForEach((next) =>
+      Effect.sync(() => {
+        setContextMemoryOwnedByT3(resolveContextMemoryOwner(next) === "t3");
+      }),
+    ),
+    Effect.forkScoped,
+  );
 
   const readKv = (key: string) =>
     sql<{ readonly value: string }>`SELECT value FROM context_kv WHERE key = ${key}`.pipe(
@@ -487,7 +574,11 @@ const makeContextRuntimeService = Effect.gen(function* () {
   });
 
   const getKernelOwnership = serverSettings.getSettings.pipe(
-    Effect.map((settings) => resolveContextKernelOwnership(settings)),
+    Effect.map((settings) => {
+      const ownership = resolveContextKernelOwnership(settings);
+      setContextMemoryOwnedByT3(ownership.memoryOwner === "t3");
+      return ownership;
+    }),
     Effect.orElseSucceed(() => resolveContextKernelOwnership(undefined)),
   );
 
@@ -503,29 +594,41 @@ const makeContextRuntimeService = Effect.gen(function* () {
     Effect.map((ownership) => ownership.builtInSchedulesOwner === "t3"),
   );
 
-  const ensureMemoryInitialized = Effect.gen(function* () {
-    if (!(yield* isMemoryOwnedByT3)) return;
-    yield* Effect.try({
-      try: () => {
-        ensureWorkspaceMemoryReady(contextWorkspacesRoot());
-      },
-      catch: (cause) => new ContextBootstrapError({ cause }),
-    }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to initialize Context shared memory directory", { cause }),
-      ),
-    );
-  });
+  const ensureMemoryInitialized = Effect.fn("ContextRuntimeService.ensureMemoryInitialized")(
+    function* (providedSettings?: ServerSettingsValue) {
+      const owned =
+        providedSettings !== undefined
+          ? resolveContextMemoryOwner(providedSettings) === "t3"
+          : yield* isMemoryOwnedByT3;
+      setContextMemoryOwnedByT3(owned);
+      if (!owned) return;
+      yield* Effect.try({
+        try: () => {
+          ensureWorkspaceMemoryReady(contextWorkspacesRoot());
+        },
+        catch: (cause) => new ContextBootstrapError({ cause }),
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Failed to initialize Context shared memory directory", { cause }),
+        ),
+      );
+    },
+  );
 
-  const bootstrapWorkspace = Effect.gen(function* () {
-    const ownership = yield* getKernelOwnership;
+  const bootstrapWorkspace = Effect.fn("ContextRuntimeService.bootstrapWorkspace")(function* (
+    providedSettings?: ServerSettingsValue,
+  ) {
+    const settings =
+      providedSettings ??
+      (yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)));
+    const ownership = resolveContextKernelOwnership(settings);
+    setContextMemoryOwnedByT3(ownership.memoryOwner === "t3");
     if (ownership.workspaceOwner !== "t3") {
       if (ownership.memoryOwner === "t3") {
-        yield* ensureMemoryInitialized;
+        yield* ensureMemoryInitialized(settings);
       }
       return null;
     }
-    const settings = yield* serverSettings.getSettings.pipe(Effect.option);
     const runtimeMode = IS_LOCAL_CONTEXT_MODE ? ("local" as const) : ("hosted" as const);
     return yield* Effect.try({
       try: () =>
@@ -536,8 +639,8 @@ const makeContextRuntimeService = Effect.gen(function* () {
           includeGitHubSkill: isContextGitHubAuthenticated(),
           initializeMemory: ownership.memoryOwner === "t3",
           mailAndCalendarHint:
-            IS_LOCAL_CONTEXT_MODE && Option.isSome(settings)
-              ? mailAndCalendarHint(settings.value)
+            IS_LOCAL_CONTEXT_MODE && settings !== undefined
+              ? mailAndCalendarHint(settings)
               : undefined,
         }),
       catch: (cause) => new ContextBootstrapError({ cause }),
@@ -549,9 +652,6 @@ const makeContextRuntimeService = Effect.gen(function* () {
           skills: result.syncedSkills,
         }),
       ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Failed to bootstrap Context workspace", { cause }).pipe(Effect.as(null)),
-      ),
     );
   });
 
@@ -560,10 +660,15 @@ const makeContextRuntimeService = Effect.gen(function* () {
       ThreadManagement.ThreadManagementService["Service"],
       "getThreadShell" | "sendToThread"
     >,
+    providedSettings?: ServerSettingsValue,
   ): Effect.Effect<CoordinatorMemorySyncResult> =>
     memorySyncLock.withPermits(1)(
       Effect.gen(function* () {
-        if (!(yield* isMemoryOwnedByT3)) {
+        const owned =
+          providedSettings !== undefined
+            ? resolveContextMemoryOwner(providedSettings) === "t3"
+            : yield* isMemoryOwnedByT3;
+        if (!owned) {
           return { dispatched: false, version: 0, mode: "none" as const };
         }
         const shell = yield* threads
@@ -628,6 +733,12 @@ const makeContextRuntimeService = Effect.gen(function* () {
       }),
     );
 
+  const withSyncLock: ContextRuntimeServiceShape["withSyncLock"] = Effect.fn(
+    "ContextRuntimeService.withSyncLock",
+  )(function* <A, E, R>(effect: Effect.Effect<A, E, R>) {
+    return yield* runtimeSyncLock.withPermits(1)(effect);
+  });
+
   return ContextRuntimeService.of({
     memoryStore,
     desktopMessaging,
@@ -637,7 +748,7 @@ const makeContextRuntimeService = Effect.gen(function* () {
     getKernelOwnership,
     ensureMemoryInitialized,
     bootstrapWorkspace,
-    bootstrapLocalWorkspace: bootstrapWorkspace.pipe(Effect.asVoid),
+    withSyncLock,
     syncCoordinatorMemory,
   });
 });

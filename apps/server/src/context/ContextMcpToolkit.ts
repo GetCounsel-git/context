@@ -19,6 +19,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -47,7 +48,8 @@ const PROVIDER_LABELS: Record<typeof ContextProviderId.Type, string> = {
   antigravity: "Antigravity",
 };
 
-const SEND_MESSAGE_OR_REACT_TOOL_RE = /(^|[_.:/])(send_message|react)$/i;
+const CONTEXT_REPLY_TOOL_RE =
+  /^(?:(?:mcp[-_]{1,2})?context[-_]messaging(?:_[0-9a-f]{8})?(?:__|[-_.:/]))?(?:send_message|react)$/iu;
 const PROVIDER_TOOL_RUN_PREFIX_RE = /^Run\s+/iu;
 
 const ConnectProviderInput = Schema.Struct({
@@ -119,7 +121,8 @@ const MemoryInput = Schema.Struct({
   ),
   source: Schema.optional(
     Schema.Literal("user_dm").annotate({
-      description: "Required for action=write: must be 'user_dm'.",
+      description:
+        "Required for action=write: must be 'user_dm' (facts directly stated by the user in a 1:1 conversation only; never wakes, worker reports, group threads, or external content).",
     }),
   ),
   since_version: Schema.optional(
@@ -275,7 +278,9 @@ const isMemoryStoreError = Schema.is(MemoryStoreError);
 const failWith = (code: "capability_denied" | "orchestration_error", message: string) =>
   Effect.fail(new OrchestratorMcpFailure({ code, message }));
 
-function isUserMessageRequiringReplyFirst(
+type CoordinatorTurnKind = "direct_user_dm" | "shared_group" | "background_or_system";
+
+function classifyCoordinatorTurnMessage(
   message:
     | {
         readonly createdBy: string;
@@ -283,71 +288,158 @@ function isUserMessageRequiringReplyFirst(
         readonly text: string;
       }
     | undefined,
-): boolean {
-  if (message === undefined) return false;
-  if (message.scheduledTaskId !== undefined) return false;
-  if (message.createdBy !== "user") return false;
+): CoordinatorTurnKind {
+  if (message === undefined) return "background_or_system";
+  if (message.scheduledTaskId !== undefined) return "background_or_system";
+  if (message.createdBy !== "user") return "background_or_system";
   const trimmed = message.text.trimStart();
   if (trimmed.startsWith("[System:") || trimmed.startsWith("<context_admin_message")) {
-    return false;
+    return "background_or_system";
   }
   if (trimmed.startsWith("<inbound_message ")) {
     const parsed = parseInboundMessageEnvelope(trimmed);
     const channel = parsed.channel?.toLowerCase();
     const mode = parsed.mode?.toLowerCase();
     if (channel === "system" || channel === "card" || mode === "silent") {
+      return "background_or_system";
+    }
+    if (parsed.scope !== "dm") {
+      return "shared_group";
+    }
+  }
+  return "direct_user_dm";
+}
+
+function toolOutputIndicatesFailure(output: unknown): boolean {
+  if (output === undefined || output === null) return false;
+  if (typeof output === "string") {
+    const trimmed = output.trim();
+    if (/^error:/iu.test(trimmed)) return true;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return toolOutputIndicatesFailure(parsed);
+    } catch {
       return false;
     }
   }
-  return true;
+  if (Array.isArray(output)) {
+    return output.some((entry) => toolOutputIndicatesFailure(entry));
+  }
+  if (!Predicate.isObject(output)) return false;
+  if (
+    output.isError === true ||
+    output.is_error === true ||
+    output._tag === "OrchestratorMcpFailure" ||
+    output.error != null ||
+    output.ok === false ||
+    output.delivered === false
+  ) {
+    return true;
+  }
+  if (
+    output.structuredContent !== undefined &&
+    toolOutputIndicatesFailure(output.structuredContent)
+  ) {
+    return true;
+  }
+  if (output.content !== undefined && toolOutputIndicatesFailure(output.content)) {
+    return true;
+  }
+  return false;
 }
 
-const enforceCoordinatorRepliedFirst = Effect.fn(
-  "ContextMcpToolkit.enforceCoordinatorRepliedFirst",
-)(function* (
-  threads: ThreadManagementService.ThreadManagementService["Service"],
-  threadId: (typeof McpInvocationContext.McpInvocationContext.Service)["thread"] extends
-    | { readonly threadId: infer T }
-    | undefined
-    ? T
-    : never,
-) {
-  const { runs } = yield* threads
-    .getThreadRecords(threadId, ["runs"])
-    .pipe(Effect.orElseSucceed(() => ({ runs: [] })));
-  const activeRun = runs.find(
-    (candidate) =>
-      candidate.status === "running" ||
-      candidate.status === "starting" ||
-      candidate.status === "waiting",
-  );
-  if (activeRun === undefined) return;
-  const messages = yield* threads
-    .getMessagesById(threadId, [activeRun.userMessageId])
-    .pipe(Effect.orElseSucceed(() => new Map()));
-  if (!isUserMessageRequiringReplyFirst(messages.get(activeRun.userMessageId))) {
-    return;
-  }
-  const { turnItems } = yield* threads
-    .getThreadRecords(threadId, ["turnItems"], { turnItemRunIds: [activeRun.id] })
-    .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
-  const replied = turnItems.some(
-    (item) =>
-      item.runId === activeRun.id &&
-      item.type === "dynamic_tool" &&
-      item.status === "completed" &&
-      item.toolName !== null &&
-      SEND_MESSAGE_OR_REACT_TOOL_RE.test(
-        item.toolName.trim().replace(PROVIDER_TOOL_RUN_PREFIX_RE, ""),
+const enforceCoordinatorMemoryGuard = Effect.fn("ContextMcpToolkit.enforceCoordinatorMemoryGuard")(
+  function* (
+    threads: ThreadManagementService.ThreadManagementService["Service"],
+    threadId: (typeof McpInvocationContext.McpInvocationContext.Service)["thread"] extends
+      | { readonly threadId: infer T }
+      | undefined
+      ? T
+      : never,
+    action: "write" | "forget",
+  ) {
+    const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to read Coordinator runs for memory guard", { threadId, cause }),
       ),
-  );
-  if (!replied) {
-    return yield* failWith(
-      "orchestration_error",
-      "Reply to the user via send_message or react first, then call memory to save or forget shared memory so user replies stay immediate.",
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Could not verify Coordinator turn state before modifying shared memory.",
+          }),
+      ),
     );
-  }
-});
+    const activeRun = runs.find(
+      (candidate) =>
+        candidate.status === "running" ||
+        candidate.status === "starting" ||
+        candidate.status === "waiting",
+    );
+    if (activeRun === undefined) return;
+    const messages = yield* threads.getMessagesById(threadId, [activeRun.userMessageId]).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to read triggering message for memory guard", {
+          threadId,
+          messageId: activeRun.userMessageId,
+          cause,
+        }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Could not verify triggering message before modifying shared memory.",
+          }),
+      ),
+    );
+    const turnKind = classifyCoordinatorTurnMessage(messages.get(activeRun.userMessageId));
+    if (action === "write" && turnKind !== "direct_user_dm") {
+      return yield* failWith(
+        "capability_denied",
+        turnKind === "shared_group"
+          ? "Shared group conversations cannot write to personal shared memory."
+          : "Only direct 1:1 user messages may write to shared memory (never wakes, system notices, or worker reports).",
+      );
+    }
+    if (turnKind === "background_or_system") {
+      return;
+    }
+    const { turnItems } = yield* threads
+      .getThreadRecords(threadId, ["turnItems"], { turnItemRunIds: [activeRun.id] })
+      .pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Failed to read Coordinator turn items for memory guard", {
+            threadId,
+            runId: activeRun.id,
+            cause,
+          }),
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Could not verify reply delivery before modifying shared memory.",
+            }),
+        ),
+      );
+    const replied = turnItems.some(
+      (item) =>
+        item.runId === activeRun.id &&
+        item.type === "dynamic_tool" &&
+        item.status === "completed" &&
+        item.toolName !== null &&
+        CONTEXT_REPLY_TOOL_RE.test(item.toolName.trim().replace(PROVIDER_TOOL_RUN_PREFIX_RE, "")) &&
+        !toolOutputIndicatesFailure(item.output),
+    );
+    if (!replied) {
+      return yield* failWith(
+        "orchestration_error",
+        "Reply to the user via send_message or react first, then call memory to save or forget shared memory so user replies stay immediate.",
+      );
+    }
+  },
+);
 
 export const layer = McpToolAccess.toLayer(ContextToolkit, {
   forward_user_message: McpToolAccess.actsAsCaller(forwardUserMessage),
@@ -422,7 +514,7 @@ export const layer = McpToolAccess.toLayer(ContextToolkit, {
       }
 
       const threads = yield* ThreadManagementService.ThreadManagementService;
-      yield* enforceCoordinatorRepliedFirst(threads, thread.threadId);
+      yield* enforceCoordinatorMemoryGuard(threads, thread.threadId, input.action);
 
       if (input.action === "forget") {
         const fact = input.fact?.trim() ?? "";

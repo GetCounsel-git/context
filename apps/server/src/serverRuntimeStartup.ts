@@ -701,11 +701,19 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     if (CONTEXT_MODE) {
       const contextRuntime = yield* Effect.serviceOption(ContextRuntimeService);
+      const startupSettings = yield* serverSettings.getSettings.pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       if (Option.isSome(contextRuntime)) {
         yield* runStartupPhase(
           "context.runtime.bootstrap",
-          contextRuntime.value.bootstrapWorkspace.pipe(
-            Effect.andThen(recordBootContextSkillsDir().pipe(Effect.ignore)),
+          contextRuntime.value.withSyncLock(
+            contextRuntime.value.bootstrapWorkspace(startupSettings).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Failed to bootstrap Context workspace", { cause }),
+              ),
+              Effect.andThen(recordBootContextSkillsDir().pipe(Effect.ignore)),
+            ),
           ),
         );
       }
@@ -724,7 +732,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         const threads = yield* ThreadManagement.ThreadManagementService;
         yield* runStartupPhase(
           "context.memory.sync",
-          contextRuntime.value.syncCoordinatorMemory(threads).pipe(
+          contextRuntime.value.syncCoordinatorMemory(threads, startupSettings).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to sync Context Coordinator shared memory on startup", {
                 cause: Cause.pretty(cause),
@@ -735,7 +743,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }
       yield* runStartupPhase(
         "context.schedules.sync",
-        syncBuiltInSchedules().pipe(
+        (Option.isSome(contextRuntime)
+          ? contextRuntime.value.withSyncLock(syncBuiltInSchedules(startupSettings))
+          : syncBuiltInSchedules(startupSettings)
+        ).pipe(
           Effect.provideService(SecureRandom.SecureRandom, random),
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to sync built-in Context schedules", {

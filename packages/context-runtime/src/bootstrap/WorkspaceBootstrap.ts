@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { isSameOrInsideProjectPath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 import { MemoryStore, memoryDirForWorkspacesRoot } from "../memory/MemoryStore.ts";
 import { SCOUT_FOLDER_SLUG } from "../schedules/BuiltInSchedules.ts";
@@ -77,17 +77,56 @@ function writeFileAtomicSync(targetPath: string, content: string): void {
   }
 }
 
+/** Verifies every segment from `rootReal` to `targetPath` is a real directory inside `rootReal`. */
+function ensureRealDirInsideRoot(
+  rootReal: string,
+  targetPath: string,
+  options: { readonly create?: boolean } = {},
+): string | null {
+  const resolved = NodePath.resolve(targetPath);
+  const rel = NodePath.relative(rootReal, resolved);
+  if (rel === "") return rootReal;
+  if (NodePath.isAbsolute(rel) || rel.split(NodePath.sep).includes("..")) {
+    return null;
+  }
+  let current = rootReal;
+  for (const segment of rel.split(NodePath.sep).filter(Boolean)) {
+    current = NodePath.join(current, segment);
+    const info = NodeFS.lstatSync(current, { throwIfNoEntry: false });
+    if (info === undefined) {
+      if (options.create !== true) return null;
+      NodeFS.mkdirSync(current, { mode: 0o755 });
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      return null;
+    }
+  }
+  try {
+    const real = NodeFS.realpathSync(current);
+    return isSameOrInsideProjectPath(rootReal, real) ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Reads an optional host overlay file under `<workspacesRoot>/.context-host/<fileName>`.
- * Returns `undefined` when absent so callers preserve any existing `<!-- context:host -->` slot.
+ * Reads an optional host overlay file under `<workspacesRoot>/.context-host/<fileName>` with
+ * symlink containment checks. Returns `undefined` when absent or invalid.
  */
-function readOptionalHostOverlay(workspacesRoot: string, fileName: string): string | undefined {
-  const overlayDir = NodePath.join(workspacesRoot, CONTEXT_HOST_OVERLAY_DIR_NAME);
+function readOptionalHostOverlay(rootReal: string, fileName: string): string | undefined {
+  const overlayDir = ensureRealDirInsideRoot(
+    rootReal,
+    NodePath.join(rootReal, CONTEXT_HOST_OVERLAY_DIR_NAME),
+  );
+  if (overlayDir === null) return undefined;
   const candidate = NodePath.join(overlayDir, fileName);
   const info = NodeFS.lstatSync(candidate, { throwIfNoEntry: false });
-  if (!info || !info.isFile()) return undefined;
+  if (!info || info.isSymbolicLink() || !info.isFile()) return undefined;
   try {
-    return NodeFS.readFileSync(candidate, "utf8").trim();
+    const realCandidate = NodeFS.realpathSync(candidate);
+    if (!isSameOrInsideProjectPath(overlayDir, realCandidate)) return undefined;
+    return NodeFS.readFileSync(realCandidate, "utf8").trim();
   } catch {
     return undefined;
   }
@@ -167,7 +206,8 @@ export function syncAgentsInstructionsMirror(
 ): "symlink" | "copy" | "preserved" {
   const claudeMd = NodePath.join(folder, "CLAUDE.md");
   const agentsMd = NodePath.join(folder, "AGENTS.md");
-  if (!NodeFS.existsSync(claudeMd)) return "preserved";
+  const claudeInfo = NodeFS.lstatSync(claudeMd, { throwIfNoEntry: false });
+  if (!claudeInfo || claudeInfo.isSymbolicLink() || !claudeInfo.isFile()) return "preserved";
 
   const existing = NodeFS.lstatSync(agentsMd, { throwIfNoEntry: false });
   if (existing?.isSymbolicLink()) {
@@ -201,12 +241,29 @@ export function syncAgentsInstructionsMirror(
   }
   const merged = syncManagedSectionsContent(currentAgents, claudeContent, {
     syncHostSlot: true,
-    pruneMissingSections: ["github"],
+    allowEmptyHostSlot: true,
+    pruneMissingSections: ["github", "memory"],
   });
   if (merged !== currentAgents) {
     writeFileAtomicSync(agentsMd, merged);
   }
   return "copy";
+}
+
+function writeExclusiveBackup(filePath: string, content: string): void {
+  const primary = `${filePath}.bak`;
+  try {
+    NodeFS.writeFileSync(primary, content, { encoding: "utf8", flag: "wx" });
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return;
+  }
+  const fallback = `${filePath}.${NodeCrypto.randomBytes(4).toString("hex")}.bak`;
+  try {
+    NodeFS.writeFileSync(fallback, content, { encoding: "utf8", flag: "wx" });
+  } catch {
+    // Non-fatal: skip backup if exclusive creation fails.
+  }
 }
 
 function ensureManagedMarkdownFile(
@@ -224,10 +281,11 @@ function ensureManagedMarkdownFile(
     return;
   }
   const info = NodeFS.lstatSync(filePath, { throwIfNoEntry: false });
-  if (!info || (!info.isFile() && !info.isSymbolicLink())) return;
+  // Never follow symlinks when rewriting managed instruction files.
+  if (!info || info.isSymbolicLink() || !info.isFile()) return;
   const current = NodeFS.readFileSync(filePath, "utf8");
   if (!current.includes(requiredMarker)) {
-    NodeFS.copyFileSync(filePath, `${filePath}.bak`);
+    writeExclusiveBackup(filePath, current);
     writeFileAtomicSync(filePath, template);
     return;
   }
@@ -237,42 +295,89 @@ function ensureManagedMarkdownFile(
   }
 }
 
-function ensureCanonicalSkillsDir(skillsDir: string): boolean {
-  const existing = NodeFS.lstatSync(skillsDir, { throwIfNoEntry: false });
-  if (existing) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) return false;
-  } else {
-    NodeFS.mkdirSync(skillsDir, { recursive: true, mode: 0o755 });
-  }
-  const expected = NodePath.join(
-    NodeFS.realpathSync(NodePath.dirname(skillsDir)),
-    NodePath.basename(skillsDir),
-  );
-  const real = NodeFS.realpathSync(skillsDir);
-  return normalizeProjectPathForComparison(real) === normalizeProjectPathForComparison(expected);
+function ensureCanonicalSkillsDir(rootReal: string, skillsDir: string): string | null {
+  const realSkillsDir = ensureRealDirInsideRoot(rootReal, skillsDir, { create: true });
+  if (realSkillsDir === null) return null;
+  const expected = NodePath.join(rootReal, CONTEXT_SKILLS_DIR_NAME);
+  return normalizeProjectPathForComparison(realSkillsDir) ===
+    normalizeProjectPathForComparison(expected)
+    ? realSkillsDir
+    : null;
 }
 
-function syncManagedSkill(skillsDir: string, name: string, content: string): boolean {
-  const agentsSkillsDir = NodePath.join(skillsDir, ".agents", "skills", name);
-  NodeFS.mkdirSync(agentsSkillsDir, { recursive: true });
-  const skillFile = NodePath.join(agentsSkillsDir, "SKILL.md");
-  const existing = NodeFS.existsSync(skillFile) ? NodeFS.readFileSync(skillFile, "utf8") : null;
+function syncManagedSkill(realSkillsDir: string, name: string, content: string): boolean {
+  const targetDir = ensureRealDirInsideRoot(
+    realSkillsDir,
+    NodePath.join(realSkillsDir, ".agents", "skills", name),
+    { create: true },
+  );
+  if (targetDir === null) return false;
+  const skillFile = NodePath.join(targetDir, "SKILL.md");
+  const info = NodeFS.lstatSync(skillFile, { throwIfNoEntry: false });
+  if (info !== undefined && (info.isSymbolicLink() || !info.isFile())) {
+    return false;
+  }
+  const existing = info !== undefined ? NodeFS.readFileSync(skillFile, "utf8") : null;
   if (existing !== content) {
     writeFileAtomicSync(skillFile, content);
   }
   return true;
 }
 
+function pruneManagedSkill(realSkillsDir: string, name: string, homeDir?: string): void {
+  const skillsRoot = ensureRealDirInsideRoot(
+    realSkillsDir,
+    NodePath.join(realSkillsDir, ".agents", "skills"),
+  );
+  if (skillsRoot === null) return;
+  const candidate = NodePath.join(skillsRoot, name);
+  const info = NodeFS.lstatSync(candidate, { throwIfNoEntry: false });
+  if (info && !info.isSymbolicLink() && info.isDirectory()) {
+    try {
+      NodeFS.rmSync(candidate, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+  if (homeDir) {
+    const homeLink = NodePath.join(homeDir, ".agents", "skills", name);
+    const linkInfo = NodeFS.lstatSync(homeLink, { throwIfNoEntry: false });
+    if (linkInfo?.isSymbolicLink()) {
+      try {
+        const target = NodeFS.readlinkSync(homeLink);
+        const resolved = NodePath.resolve(NodePath.dirname(homeLink), target);
+        if (
+          normalizeProjectPathForComparison(resolved) ===
+          normalizeProjectPathForComparison(candidate)
+        ) {
+          NodeFS.unlinkSync(homeLink);
+        }
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+  }
+}
+
 /** Links `<skillsDir>/.claude/skills -> ../.agents/skills` using a Win32 junction or POSIX symlink. */
 function ensureClaudeSkillsMirror(
-  skillsDir: string,
+  realSkillsDir: string,
   platform: NodeJS.Platform = NodeOS.platform(),
 ): void {
-  const claudeDir = NodePath.join(skillsDir, ".claude");
+  const targetDir = ensureRealDirInsideRoot(
+    realSkillsDir,
+    NodePath.join(realSkillsDir, ".agents", "skills"),
+    { create: true },
+  );
+  const claudeDir = ensureRealDirInsideRoot(
+    realSkillsDir,
+    NodePath.join(realSkillsDir, ".claude"),
+    {
+      create: true,
+    },
+  );
+  if (targetDir === null || claudeDir === null) return;
   const claudeSkills = NodePath.join(claudeDir, "skills");
-  const targetDir = NodePath.join(skillsDir, ".agents", "skills");
-  NodeFS.mkdirSync(targetDir, { recursive: true });
-  NodeFS.mkdirSync(claudeDir, { recursive: true });
   if (pathExistsRaw(claudeSkills)) return;
   try {
     if (platform === "win32") {
@@ -289,17 +394,19 @@ function ensureClaudeSkillsMirror(
 }
 
 /**
- * Links every skill directory under `<skillsDir>/.agents/skills/<name>` into
- * `<homeDir>/.agents/skills/<name>` (skip-if-exists) so harnesses like Codex discover both
- * built-in and host-provided skills on hosted VMs.
+ * Links validated real skill directories under `<skillsDir>/.agents/skills/<name>` into
+ * `<homeDir>/.agents/skills/<name>` (skip-if-exists) for harnesses that read `$HOME/.agents/skills`.
  */
 function syncCodexHomeSkillsLinks(
-  skillsDir: string,
+  realSkillsDir: string,
   homeDir: string,
   platform: NodeJS.Platform = NodeOS.platform(),
 ): void {
-  const sourceSkillsRoot = NodePath.join(skillsDir, ".agents", "skills");
-  if (!NodeFS.existsSync(sourceSkillsRoot)) return;
+  const sourceSkillsRoot = ensureRealDirInsideRoot(
+    realSkillsDir,
+    NodePath.join(realSkillsDir, ".agents", "skills"),
+  );
+  if (sourceSkillsRoot === null) return;
   const targetSkillsRoot = NodePath.join(homeDir, ".agents", "skills");
   try {
     NodeFS.mkdirSync(targetSkillsRoot, { recursive: true });
@@ -313,8 +420,16 @@ function syncCodexHomeSkillsLinks(
     return;
   }
   for (const entry of entries) {
-    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-    const sourcePath = NodePath.join(sourceSkillsRoot, entry.name);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const sourcePath = ensureRealDirInsideRoot(
+      sourceSkillsRoot,
+      NodePath.join(sourceSkillsRoot, entry.name),
+    );
+    if (sourcePath === null) continue;
+    const skillMdInfo = NodeFS.lstatSync(NodePath.join(sourcePath, "SKILL.md"), {
+      throwIfNoEntry: false,
+    });
+    if (!skillMdInfo || skillMdInfo.isSymbolicLink() || !skillMdInfo.isFile()) continue;
     const linkPath = NodePath.join(targetSkillsRoot, entry.name);
     if (pathExistsRaw(linkPath)) continue;
     try {
@@ -329,13 +444,16 @@ function syncCodexHomeSkillsLinks(
   }
 }
 
-/** Ensures `<folder>/memory` links to `<workspacesRoot>/memory` without disturbing real directories. */
+/** Ensures `<folder>/memory` links to an initialized `<workspacesRoot>/memory` without disturbing real dirs. */
 export function ensureMemoryLinkInFolder(
   folder: string,
   memoryDir: string,
   platform: NodeJS.Platform = NodeOS.platform(),
 ): void {
-  if (!NodeFS.existsSync(folder)) return;
+  const folderInfo = NodeFS.lstatSync(folder, { throwIfNoEntry: false });
+  if (!folderInfo || folderInfo.isSymbolicLink() || !folderInfo.isDirectory()) return;
+  const memInfo = NodeFS.lstatSync(memoryDir, { throwIfNoEntry: false });
+  if (!memInfo || memInfo.isSymbolicLink() || !memInfo.isDirectory()) return;
   const linkPath = NodePath.join(folder, "memory");
   if (pathExistsRaw(linkPath)) return;
   try {
@@ -352,26 +470,37 @@ export function ensureMemoryLinkInFolder(
 
 /**
  * Initializes `<workspacesRoot>/memory` and symlinks it into `coordinator/memory`,
- * `worker/memory`, and any existing `schedules/<slug>/memory` folders.
+ * `worker/memory`, and any existing real `schedules/<slug>/memory` folders.
  */
 export function ensureWorkspaceMemoryReady(
   workspacesRoot: string,
   platform: NodeJS.Platform = NodeOS.platform(),
 ): string {
-  const root = NodePath.resolve(workspacesRoot);
-  const memoryDir = memoryDirForWorkspacesRoot(root);
+  const resolvedRoot = NodePath.resolve(workspacesRoot);
+  NodeFS.mkdirSync(resolvedRoot, { recursive: true });
+  const rootReal = NodeFS.realpathSync(resolvedRoot);
+  const memoryDir = memoryDirForWorkspacesRoot(rootReal);
   const memoryStore = new MemoryStore(memoryDir);
   memoryStore.ensureInitialized();
 
-  ensureMemoryLinkInFolder(NodePath.join(root, "coordinator"), memoryDir, platform);
-  ensureMemoryLinkInFolder(NodePath.join(root, "worker"), memoryDir, platform);
+  const coordDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "coordinator"));
+  if (coordDir !== null) ensureMemoryLinkInFolder(coordDir, memoryDir, platform);
 
-  const schedulesDir = NodePath.join(root, "schedules");
-  if (NodeFS.existsSync(schedulesDir)) {
+  const workerDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "worker"));
+  if (workerDir !== null) ensureMemoryLinkInFolder(workerDir, memoryDir, platform);
+
+  const schedulesDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "schedules"));
+  if (schedulesDir !== null) {
     try {
       for (const entry of NodeFS.readdirSync(schedulesDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        ensureMemoryLinkInFolder(NodePath.join(schedulesDir, entry.name), memoryDir, platform);
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const scheduleDir = ensureRealDirInsideRoot(
+          schedulesDir,
+          NodePath.join(schedulesDir, entry.name),
+        );
+        if (scheduleDir !== null) {
+          ensureMemoryLinkInFolder(scheduleDir, memoryDir, platform);
+        }
       }
     } catch {
       // Ignore unreadable schedules directory.
@@ -389,41 +518,56 @@ export function ensureWorkspaceMemoryReady(
 export function bootstrapContextWorkspace(
   options: BootstrapWorkspaceOptions,
 ): BootstrapWorkspaceResult {
-  const workspacesRoot = NodePath.resolve(options.workspacesRoot);
+  const resolvedRoot = NodePath.resolve(options.workspacesRoot);
+  NodeFS.mkdirSync(resolvedRoot, { recursive: true });
+  const rootReal = NodeFS.realpathSync(resolvedRoot);
   const runtimeMode: ContextTemplateRuntimeMode = options.runtimeMode ?? "local";
   const includeDesktopSkills = options.includeDesktopSkills ?? runtimeMode === "local";
   const syncCodexHomeSkills = options.syncCodexHomeSkills ?? runtimeMode === "hosted";
+  const includeMemory = options.initializeMemory !== false;
   const tempDir = NodePath.resolve(options.tempDir ?? NodeOS.tmpdir());
   const homeDir = NodePath.resolve(options.homeDir ?? NodeOS.homedir());
   const platform = options.platform ?? NodeOS.platform();
-  const coordinatorDir = NodePath.join(workspacesRoot, "coordinator");
-  const workerDir = NodePath.join(workspacesRoot, "worker");
-  const memoryDir = memoryDirForWorkspacesRoot(workspacesRoot);
-  const skillsDir = NodePath.join(workspacesRoot, CONTEXT_SKILLS_DIR_NAME);
 
-  NodeFS.mkdirSync(coordinatorDir, { recursive: true });
-  NodeFS.mkdirSync(workerDir, { recursive: true });
+  const coordinatorDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "coordinator"), {
+    create: true,
+  });
+  const workerDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "worker"), {
+    create: true,
+  });
+  if (coordinatorDir === null || workerDir === null) {
+    throw new Error("Context coordinator or worker directory escaped workspaces root.");
+  }
+  const memoryDir = memoryDirForWorkspacesRoot(rootReal);
+  const skillsDir = NodePath.join(rootReal, CONTEXT_SKILLS_DIR_NAME);
 
-  const coordinatorHostOverlay = readOptionalHostOverlay(workspacesRoot, "coordinator.md");
-  const workerHostOverlay = readOptionalHostOverlay(workspacesRoot, "worker.md");
+  const coordinatorHostOverlay = readOptionalHostOverlay(rootReal, "coordinator.md");
+  const workerHostOverlay = readOptionalHostOverlay(rootReal, "worker.md");
 
-  const notesFolder = NodePath.join(workspacesRoot, "schedules", SCOUT_FOLDER_SLUG);
+  const notesFolder = NodePath.join(rootReal, "schedules", SCOUT_FOLDER_SLUG);
   const coordinatorTemplate = renderCoordinatorTemplate({
-    workspacesRoot,
+    workspacesRoot: rootReal,
     tempDir,
     notesFolder,
     runtimeMode,
     includeGitHubSkill: options.includeGitHubSkill === true,
+    includeMemorySection: includeMemory,
     hostOverlay: coordinatorHostOverlay,
   });
   const workerTemplate = renderWorkerTemplate({
-    workspacesRoot,
+    workspacesRoot: rootReal,
     tempDir,
     notesFolder,
     runtimeMode,
+    includeMemorySection: includeMemory,
     mailAndCalendarHint: runtimeMode === "local" ? options.mailAndCalendarHint : undefined,
     hostOverlay: workerHostOverlay,
   });
+
+  const pruneCoordinatorSections = [
+    ...(options.includeGitHubSkill === true ? [] : ["github"]),
+    ...(includeMemory ? [] : ["memory"]),
+  ];
 
   ensureManagedMarkdownFile(
     NodePath.join(coordinatorDir, "CLAUDE.md"),
@@ -432,7 +576,9 @@ export function bootstrapContextWorkspace(
     {
       syncHostSlot: coordinatorHostOverlay !== undefined,
       allowEmptyHostSlot: coordinatorHostOverlay !== undefined,
-      ...(options.includeGitHubSkill === true ? {} : { pruneMissingSections: ["github"] }),
+      ...(pruneCoordinatorSections.length > 0
+        ? { pruneMissingSections: pruneCoordinatorSections }
+        : {}),
     },
   );
   syncAgentsInstructionsMirror(coordinatorDir, platform);
@@ -448,15 +594,20 @@ export function bootstrapContextWorkspace(
   );
   syncAgentsInstructionsMirror(workerDir, platform);
 
-  // Keep existing schedule folders' worker and host sections synced with worker/CLAUDE.md.
-  const schedulesDir = NodePath.join(workspacesRoot, "schedules");
-  if (NodeFS.existsSync(schedulesDir)) {
+  // Keep existing real schedule folders' worker and host sections synced with worker/CLAUDE.md.
+  const schedulesDir = ensureRealDirInsideRoot(rootReal, NodePath.join(rootReal, "schedules"));
+  if (schedulesDir !== null) {
     try {
       for (const entry of NodeFS.readdirSync(schedulesDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        const scheduleDir = NodePath.join(schedulesDir, entry.name);
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const scheduleDir = ensureRealDirInsideRoot(
+          schedulesDir,
+          NodePath.join(schedulesDir, entry.name),
+        );
+        if (scheduleDir === null) continue;
         const scheduleClaudeMd = NodePath.join(scheduleDir, "CLAUDE.md");
-        if (!NodeFS.existsSync(scheduleClaudeMd)) continue;
+        const claudeInfo = NodeFS.lstatSync(scheduleClaudeMd, { throwIfNoEntry: false });
+        if (!claudeInfo || claudeInfo.isSymbolicLink() || !claudeInfo.isFile()) continue;
         const current = NodeFS.readFileSync(scheduleClaudeMd, "utf8");
         if (!current.includes("<!-- context:worker -->")) continue;
         const next = syncManagedSectionsContent(current, workerTemplate, {
@@ -473,39 +624,42 @@ export function bootstrapContextWorkspace(
     }
   }
 
-  if (options.initializeMemory !== false) {
-    ensureWorkspaceMemoryReady(workspacesRoot, platform);
+  if (includeMemory) {
+    ensureWorkspaceMemoryReady(rootReal, platform);
   }
 
   const syncedSkills: string[] = [];
-  if (ensureCanonicalSkillsDir(skillsDir)) {
-    if (syncManagedSkill(skillsDir, "recurring-schedules", RECURRING_SCHEDULES_SKILL)) {
+  const realSkillsDir = ensureCanonicalSkillsDir(rootReal, skillsDir);
+  if (realSkillsDir !== null) {
+    if (syncManagedSkill(realSkillsDir, "recurring-schedules", RECURRING_SCHEDULES_SKILL)) {
       syncedSkills.push("recurring-schedules");
     }
-    if (syncManagedSkill(skillsDir, "docs-and-spreadsheets", DOCS_AND_SPREADSHEETS_SKILL)) {
+    if (syncManagedSkill(realSkillsDir, "docs-and-spreadsheets", DOCS_AND_SPREADSHEETS_SKILL)) {
       syncedSkills.push("docs-and-spreadsheets");
     }
     if (includeDesktopSkills) {
-      if (syncManagedSkill(skillsDir, "get-to-know-user", GET_TO_KNOW_USER_SKILL)) {
+      if (syncManagedSkill(realSkillsDir, "get-to-know-user", GET_TO_KNOW_USER_SKILL)) {
         syncedSkills.push("get-to-know-user");
       }
-      if (syncManagedSkill(skillsDir, "first-look", FIRST_LOOK_SKILL)) {
+      if (syncManagedSkill(realSkillsDir, "first-look", FIRST_LOOK_SKILL)) {
         syncedSkills.push("first-look");
       }
     }
     if (options.includeGitHubSkill === true) {
-      if (syncManagedSkill(skillsDir, "github-repos", renderGithubReposSkill(workspacesRoot))) {
+      if (syncManagedSkill(realSkillsDir, "github-repos", renderGithubReposSkill(rootReal))) {
         syncedSkills.push("github-repos");
       }
+    } else {
+      pruneManagedSkill(realSkillsDir, "github-repos", syncCodexHomeSkills ? homeDir : undefined);
     }
-    ensureClaudeSkillsMirror(skillsDir, platform);
+    ensureClaudeSkillsMirror(realSkillsDir, platform);
     if (syncCodexHomeSkills) {
-      syncCodexHomeSkillsLinks(skillsDir, homeDir, platform);
+      syncCodexHomeSkillsLinks(realSkillsDir, homeDir, platform);
     }
   }
 
   return {
-    workspacesRoot,
+    workspacesRoot: rootReal,
     coordinatorDir,
     workerDir,
     memoryDir,

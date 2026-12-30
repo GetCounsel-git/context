@@ -130,8 +130,7 @@ export const isContextBuiltInScheduleTask = (
 ): boolean =>
   isContextWatchdogManagedTask(task, persistedManagedIds) ||
   (task.id !== undefined &&
-    CONTEXT_BUILTIN_TASK_ID_PREFIXES.some((prefix) => task.id!.startsWith(prefix))) ||
-  (task.prompt !== undefined && hasExactScoutScheduleEnvHeader(task.prompt));
+    CONTEXT_BUILTIN_TASK_ID_PREFIXES.some((prefix) => task.id!.startsWith(prefix)));
 
 /** User-manager slice holding all Context workers/subagents and their child commands. */
 export const CONTEXT_WORKERS_SLICE = "context-workers.slice";
@@ -399,6 +398,14 @@ export const CONTEXT_MEMORY_TOOLS: ReadonlySet<string> = new Set([
   "memory_consolidate",
 ]);
 
+let cachedMemoryOwnedByT3: boolean = IS_LOCAL_CONTEXT_MODE;
+
+export const getContextMemoryOwnedByT3 = (): boolean => cachedMemoryOwnedByT3;
+
+export const setContextMemoryOwnedByT3 = (owned: boolean): void => {
+  cachedMemoryOwnedByT3 = owned;
+};
+
 /** Tools visible and callable only from the Coordinator thread (never workers or schedules). */
 const CONTEXT_COORDINATOR_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "connect_provider",
@@ -580,21 +587,13 @@ const CONTEXT_WORKER_TOOLS: ReadonlySet<string> = new Set([
  * In Context Mode denied tools are hidden from every caller (including outside OAuth clients),
  * and each thread role sees and calls only its allowlist.
  */
-export const contextHidesTool = (
-  tool: string,
-  fromThread: boolean,
-  threadId?: string,
-  options?: { readonly memoryOwnedByT3?: boolean | undefined },
-): boolean => {
+export const contextHidesTool = (tool: string, fromThread: boolean, threadId?: string): boolean => {
   if (!CONTEXT_MODE) return false;
   if (CONTEXT_DENIED_TOOLS.has(tool)) return true;
   if (CONTEXT_GITHUB_TOOLS.has(tool) && !isContextGitHubAuthenticated()) {
     return true;
   }
-  if (
-    CONTEXT_MEMORY_TOOLS.has(tool) &&
-    (options?.memoryOwnedByT3 ?? IS_LOCAL_CONTEXT_MODE) === false
-  ) {
+  if (CONTEXT_MEMORY_TOOLS.has(tool) && !cachedMemoryOwnedByT3) {
     return true;
   }
   if (!fromThread) return false;
@@ -693,8 +692,10 @@ const ensureAgentFolder = Effect.fn("ContextMode.ensureAgentFolder")(function* (
   yield* Effect.try({
     try: () => {
       syncAgentsInstructionsMirror(folder);
-      const memoryDir = memoryDirForWorkspacesRoot(contextWorkspacesRoot());
-      ensureMemoryLinkInFolder(folder, memoryDir);
+      if (cachedMemoryOwnedByT3) {
+        const memoryDir = memoryDirForWorkspacesRoot(contextWorkspacesRoot());
+        ensureMemoryLinkInFolder(folder, memoryDir);
+      }
     },
     catch: () => undefined,
   }).pipe(Effect.ignore);
