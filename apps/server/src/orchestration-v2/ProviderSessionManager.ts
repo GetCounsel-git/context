@@ -78,6 +78,7 @@ import { isNetworkPath } from "@t3tools/shared/path";
 import * as CommandRelay from "../mcp/CommandRelay.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { withCoordinatorLocalTime } from "../context/ContextLocalTime.ts";
 import {
   CONTEXT_MESSAGING_MCP_SERVER,
   CONTEXT_MODE,
@@ -87,6 +88,7 @@ import {
   isContextCoordinatorThread,
   resolveContextSessionIdleTimeoutMs,
 } from "../context/ContextMode.ts";
+import { ContextStore } from "../context/ContextStore.ts";
 import {
   collectManagedLocalMcpEndpointsFromServers,
   hasManagedContextMcpConfigured,
@@ -646,6 +648,9 @@ export const layerWithOptions = (
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const contextStore = CONTEXT_MODE
+        ? Option.getOrUndefined(yield* Effect.serviceOption(ContextStore))
+        : undefined;
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -3590,7 +3595,11 @@ export const layerWithOptions = (
             busyTurn(input, () =>
               prepareTextCache(input.message.attachments).pipe(
                 Effect.andThen(agentFeedbackMode),
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+                Effect.flatMap((agentFeedback) =>
+                  withCoordinatorLocalTime(input, contextStore).pipe(
+                    Effect.flatMap((stamped) => runtime.startTurn({ ...stamped, agentFeedback })),
+                  ),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),
@@ -3659,7 +3668,12 @@ export const layerWithOptions = (
           steerTurn: (input) =>
             observeActivity(providerSessionId, touchActivity(providerSessionId)).pipe(
               Effect.andThen(prepareTextCache(input.message.attachments)),
-              Effect.andThen(runtime.steerTurn(input).pipe(turnMetrics("steer"))),
+              Effect.andThen(
+                withCoordinatorLocalTime(input, contextStore).pipe(
+                  Effect.flatMap((stamped) => runtime.steerTurn(stamped)),
+                  turnMetrics("steer"),
+                ),
+              ),
             ),
           // A provider starved of memory can stop answering, so no caller may wait on it unbounded.
           interruptTurn: (input) =>
