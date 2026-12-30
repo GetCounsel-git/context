@@ -148,7 +148,8 @@ export function ContextWhereStep({
   onCloud,
 }: {
   cloud: ContextCloud;
-  onLocal: () => void;
+  /** Without it only signing in is left to do, and that goes on to the cloud by itself. */
+  onLocal?: () => void;
   onCloud: () => void;
 }) {
   const gt = useGT();
@@ -190,6 +191,10 @@ export function ContextWhereStep({
         return;
       case "signedIn":
         claimCloudMessages(result.email);
+        if (onLocal === undefined) {
+          onCloud();
+          return;
+        }
         setSignedInAs(result.email);
         go({ at: "choose" });
         return;
@@ -388,6 +393,59 @@ export function ContextWhereStep({
   const providerIcon = (provider: ContextCloudProvider, icon: ReactNode) =>
     waitingFor === provider ? <Spinner size="xs" aria-hidden /> : icon;
 
+  const waysIn = (
+    <>
+      {wayIn(
+        gt`Continue with Google`,
+        providerIcon("google", <GoogleIcon />),
+        () => void withProvider("google"),
+        true,
+      )}
+      {wayIn(
+        gt`Continue with Microsoft`,
+        providerIcon("microsoft", <MicrosoftIcon />),
+        () => void withProvider("microsoft"),
+      )}
+      {waitingFor ? (
+        <p className="text-center text-xs text-muted-foreground" role="status">
+          <T>Finish signing in in your browser.</T>
+        </p>
+      ) : (
+        <div className="flex justify-center gap-4 text-xs">
+          <InlineButton tone="muted" onClick={() => go({ at: "email" })}>
+            <T>Continue with email</T>
+          </InlineButton>
+          <InlineButton tone="muted" onClick={() => go({ at: "invite" })}>
+            <T>Use invite code</T>
+          </InlineButton>
+        </div>
+      )}
+      {error}
+    </>
+  );
+  const contact = (
+    <p className="text-center text-xs text-muted-foreground">
+      <T>
+        No account?{" "}
+        <InlineButton onClick={() => void window.desktopBridge?.openExternal(CONTACT_TEAM_URL)}>
+          Contact our team
+        </InlineButton>
+      </T>
+    </p>
+  );
+
+  if (onLocal === undefined) {
+    return (
+      <div className="mx-auto w-full max-w-sm">
+        <h1 className="text-center text-lg font-semibold tracking-tight">
+          <T>Sign in to Context</T>
+        </h1>
+        <div className="mt-6 mb-4 flex flex-col gap-2">{waysIn}</div>
+        {contact}
+      </div>
+    );
+  }
+
   return (
     <>
       <h1 className="text-center text-lg font-semibold tracking-tight">
@@ -409,34 +467,7 @@ export function ContextWhereStep({
           line={<T>Sign in with your Context account.</T>}
         >
           {signedInAs === null ? (
-            <>
-              {wayIn(
-                gt`Continue with Google`,
-                providerIcon("google", <GoogleIcon />),
-                () => void withProvider("google"),
-                true,
-              )}
-              {wayIn(
-                gt`Continue with Microsoft`,
-                providerIcon("microsoft", <MicrosoftIcon />),
-                () => void withProvider("microsoft"),
-              )}
-              {waitingFor ? (
-                <p className="text-center text-xs text-muted-foreground" role="status">
-                  <T>Finish signing in in your browser.</T>
-                </p>
-              ) : (
-                <div className="flex justify-center gap-4 text-xs">
-                  <InlineButton tone="muted" onClick={() => go({ at: "email" })}>
-                    <T>Continue with email</T>
-                  </InlineButton>
-                  <InlineButton tone="muted" onClick={() => go({ at: "invite" })}>
-                    <T>Use invite code</T>
-                  </InlineButton>
-                </div>
-              )}
-              {error}
-            </>
+            waysIn
           ) : (
             <>
               <p
@@ -451,16 +482,7 @@ export function ContextWhereStep({
         </Panel>
         {/* Under the cards, so both end on their buttons. */}
         {signedInAs === null ? (
-          <p className="text-center text-xs text-muted-foreground sm:col-start-2">
-            <T>
-              No account?{" "}
-              <InlineButton
-                onClick={() => void window.desktopBridge?.openExternal(CONTACT_TEAM_URL)}
-              >
-                Contact our team
-              </InlineButton>
-            </T>
-          </p>
+          <div className="sm:col-start-2">{contact}</div>
         ) : (
           <div className="flex justify-center text-xs sm:col-start-2">
             <InlineButton

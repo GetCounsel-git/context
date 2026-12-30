@@ -577,6 +577,13 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
   },
   {
+    id: "where-context-runs",
+    title: msg("Where Context runs"),
+    to: "/settings/general",
+    desktopOnly: true,
+    searchTerms: [msg("local cloud mode switch this computer sign in account")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",

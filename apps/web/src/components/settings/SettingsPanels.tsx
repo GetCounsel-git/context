@@ -4,6 +4,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { BoringSidebarRow } from "./BoringSidebarSettings";
 import { ContextModelsSettings } from "./ContextModelsSettings";
+import { ContextWhereSetting } from "./ContextWhereSetting";
 import { EmailSignatureSettings } from "./EmailSignatureSettings";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
@@ -905,6 +906,7 @@ export function GeneralSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <ContextWhereSetting />
       <SettingsSection {...subsection("notifications")}>
         <NotificationSettings />
         <SettingsRow

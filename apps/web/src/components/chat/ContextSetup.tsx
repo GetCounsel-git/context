@@ -897,7 +897,7 @@ function useGetToKnow(environmentId: EnvironmentId | null) {
   };
 }
 
-const useSetupProgress = (environmentId: EnvironmentId | null) =>
+export const useSetupProgress = (environmentId: EnvironmentId | null) =>
   useLocalStorage(`context:setup:${environmentId ?? ""}`, NEW_SETUP_PROGRESS, ContextSetupProgress);
 
 const EMPTY_PROVIDERS_ATOM = Atom.make<ReadonlyArray<ServerProvider> | null>(null);
