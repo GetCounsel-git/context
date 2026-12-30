@@ -58,6 +58,15 @@ Do not edit the generated PNG or ICO files directly.
 
 The nine dots have the same proportions in the icon, the menu bar images (`apps/desktop/resources/context-trayTemplate*.png`) and the animated logo (`apps/web/src/lib/liquidMark/simulation.ts`). Change them together.
 
+The desktop app also ships `nightly/Assets.car` or `prod/Assets.car`, which macOS 26 and newer use instead of the `.icns`. After changing an Icon Composer project, recompile its catalog with Xcode 26 or newer (shown for `nightly`):
+
+```sh
+xcrun actool assets/nightly/app-icon.icon --compile assets/nightly --app-icon app-icon \
+  --output-partial-info-plist /dev/null --target-device mac --platform macosx \
+  --minimum-deployment-target 26.0
+rm assets/nightly/app-icon.icns
+```
+
 ## Android launcher artwork
 
 Android masks the central 72dp of a 108dp adaptive canvas, so the Icon Composer exports cannot be

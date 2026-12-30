@@ -9,6 +9,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -37,7 +38,6 @@ const FindTool = Tool.make("connectors_find", {
   failureMode: "return",
   dependencies: [
     McpInvocationContext.McpInvocationContext,
-    ContextConnectors,
     ThreadManagementService.ThreadManagementService,
   ],
 })
@@ -63,10 +63,17 @@ export const layer = McpToolAccess.toLayer(ContextConnectorToolkit, {
           message: "Only a Context worker on the desktop can look up connectors.",
         });
       }
+      const connectors = yield* Effect.serviceOption(ContextConnectors);
+      if (Option.isNone(connectors)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Only a Context worker on the desktop can look up connectors.",
+        });
+      }
       const main = yield* (yield* ThreadManagementService.ThreadManagementService)
         .getThreadShell(CONTEXT_COORDINATOR_THREAD_ID)
         .pipe(Effect.orElseSucceed(() => null));
-      const result = yield* (yield* ContextConnectors).check(
+      const result = yield* connectors.value.check(
         main === null ? {} : { instanceId: main.modelSelection.instanceId },
       );
       const found = result.service === undefined ? [] : findContextApps(names, result.service);

@@ -3,8 +3,10 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
 } from "@t3tools/contracts/chatAttachment";
 import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderSendTurnInput } from "@t3tools/contracts/provider";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { AntigravityAuthMethod } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -34,12 +36,15 @@ import {
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+export { spawnAcpAgent } from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   acpPermissionDisposition,
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
+import { collectSessionConfigOptionValues } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { getProviderOptionCurrentValue } from "@t3tools/shared/model";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { CONTEXT_ALWAYS_LOAD_TOOLS, CONTEXT_MODE } from "../../context/ContextMode.ts";
@@ -90,6 +95,8 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
+  /** Named to the session's stdio MCP servers, which cannot inherit it from a shared agy. */
+  readonly threadId?: string | undefined;
 }
 
 // `agy acp` 1.5.0 steers a running turn with the next prompt; the 1.4 harness queues it.
@@ -295,12 +302,20 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   Scope.Scope | FileSystem.FileSystem
 > {
   const profileMcpNames = new Set(input.profileMcpNames);
-  const withoutProfileMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
+  const threadEnvironment =
+    input.threadId === undefined ? [] : [{ name: "T3CODE_THREAD_ID", value: input.threadId }];
+  const withSessionMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
     options: Options,
   ): Options => {
     if (profileMcpNames.size === 0) return options;
     const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
-      servers?.filter((server) => !("name" in server && profileMcpNames.has(String(server.name))));
+      servers
+        ?.filter((server) => !("name" in server && profileMcpNames.has(String(server.name))))
+        .map((server) =>
+          "command" in server && Array.isArray(server.env)
+            ? { ...server, env: [...threadEnvironment, ...server.env] }
+            : server,
+        );
     return {
       ...options,
       ...(options.mcpServers === undefined ? {} : { mcpServers: filter(options.mcpServers) }),
@@ -335,7 +350,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   yield* Effect.addFinalizer(() => stopProcess);
   const context = yield* Layer.buildWithScope(
     AcpSessionRuntime.layer({
-      ...withoutProfileMcp(input),
+      ...withSessionMcp(input),
       authMethodId: (initializeResult) =>
         antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
       authenticateEagerly: true,
@@ -372,151 +387,35 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
     Effect.provide(context),
   );
-  // ACP cannot cancel a sent session RPC. Stop its child before admitting the next writer.
+  // ACP cannot cancel a sent session RPC. Stop a dedicated child before admitting the next writer;
+  // in a shared process (`input.connect !== undefined`), a single session open failure must never
+  // kill the shared process.
   const open = <A>(request: Effect.Effect<A, EffectAcpErrors.AcpError>) =>
     withOpenLock(
-      request.pipe(
-        Effect.onError((cause) => {
-          const error = Option.getOrUndefined(Cause.findErrorOption(cause));
-          return error?._tag === "AcpRequestError" ? Effect.void : stopProcess;
-        }),
-      ),
+      input.connect !== undefined
+        ? request
+        : request.pipe(
+            Effect.onError((cause) => {
+              const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+              return error?._tag === "AcpRequestError" ? Effect.void : stopProcess;
+            }),
+          ),
     );
+  const wrapOptions = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
+    options: Options | undefined,
+  ) =>
+    options && (profileMcpNames.size > 0 || threadEnvironment.length > 0)
+      ? withSessionMcp(options)
+      : options;
   return {
     ...runtime,
     start: () => open(runtime.start()),
-    newSession: (options) => open(runtime.newSession(options && withoutProfileMcp(options))),
-    loadSession: (sessionId, options) =>
-      open(runtime.loadSession(sessionId, options && withoutProfileMcp(options))),
+    newSession: (options) => open(runtime.newSession(wrapOptions(options))),
+    loadSession: (sessionId, options) => open(runtime.loadSession(sessionId, wrapOptions(options))),
     resumeSession: (sessionId, options) =>
-      open(runtime.resumeSession(sessionId, options && withoutProfileMcp(options))),
+      open(runtime.resumeSession(sessionId, wrapOptions(options))),
     forkSession: (sessionId, options, meta) =>
-      open(runtime.forkSession(sessionId, options && withoutProfileMcp(options), meta)),
-  };
-});
-
-export const makeAntigravityAcpConnection = Effect.fn("makeAntigravityAcpConnection")(function* (
-  input: AntigravityAcpRuntimeInput & { readonly profileDirectory?: string },
-): Effect.fn.Return<
-  AcpSessionRuntime.AcpConnection,
-  EffectAcpErrors.AcpError,
-  Scope.Scope | FileSystem.FileSystem | Path.Path
-> {
-  const profileMcpNames = new Set(input.profileMcpNames);
-  const withoutProfileMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
-    options: Options,
-  ): Options => {
-    if (profileMcpNames.size === 0) return options;
-    const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
-      servers?.filter((server) => !("name" in server && profileMcpNames.has(String(server.name))));
-    return {
-      ...options,
-      ...(options.mcpServers === undefined ? {} : { mcpServers: filter(options.mcpServers) }),
-      ...(options.acpMcpServers === undefined
-        ? {}
-        : { acpMcpServers: filter(options.acpMcpServers) }),
-      ...(options.httpMcpServers === undefined
-        ? {}
-        : { httpMcpServers: filter(options.httpMcpServers) }),
-    };
-  };
-  const lockOwner = Symbol("antigravity-shared-daemon");
-  const withOpenLock = yield* acquireSessionOpenLock(input.profileDirectory, lockOwner);
-  const fileSystem = yield* FileSystem.FileSystem;
-  const pathService = yield* Path.Path;
-  const preExistingHashedDirs =
-    input.profileDirectory === undefined
-      ? undefined
-      : yield* snapshotAntigravityHashedMcpDirs(input.profileDirectory);
-  const processScope = yield* Scope.make();
-  let awaitExit: Effect.Effect<void> = Effect.void;
-  const spawner = ChildProcessSpawner.make((command) =>
-    input.childProcessSpawner.spawn(command).pipe(
-      Effect.map((child) => {
-        awaitExit = child.exitCode.pipe(Effect.ignore);
-        return child;
-      }),
-    ),
-  );
-  const stopProcess = yield* Effect.cached(
-    Scope.close(processScope, Exit.void).pipe(
-      Effect.andThen(() => awaitExit),
-      Effect.andThen(
-        input.profileDirectory === undefined
-          ? Effect.void
-          : sweepAntigravityHashedMcpDirs(
-              input.profileDirectory,
-              preExistingHashedDirs === undefined ? {} : { excludeNames: preExistingHashedDirs },
-            ).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, pathService),
-            ),
-      ),
-      Effect.uninterruptible,
-    ),
-  );
-  yield* Effect.addFinalizer(() => stopProcess);
-  const connection = yield* AcpSessionRuntime.makeAcpConnection({
-    ...withoutProfileMcp(input),
-    multiSession: true,
-    authMethodId: (initializeResult) =>
-      antigravityAuthMethodId(input.authMethod ?? "oauth-personal", initializeResult),
-    authenticateEagerly: true,
-    resumeMethod: "resume",
-    cancelBehavior: "wait-for-prompt",
-    acceptsUnadvertisedHttpMcp: true,
-    clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },
-    sessionMeta: (initializeResult) =>
-      antigravitySessionMeta(
-        initializeResult,
-        input.sessionSystemPromptAppend,
-        input.eagerMcpServers,
-      ),
-    clientCapabilities: {
-      ...input.clientCapabilities,
-      fs: {
-        readTextFile: input.clientFileReads === true,
-        writeTextFile: false,
-      },
-      terminal: false,
-    },
-    transformStdout: makeAntigravityStdoutTransform(
-      input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {},
-    ),
-    onStderr: makeAntigravityStderrHandler(
-      input.onAuthorizationUrl ? { onAuthorizationUrl: input.onAuthorizationUrl } : {},
-    ),
-    transformSessionUpdate: normalizeAntigravitySessionUpdate,
-  }).pipe(
-    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    Effect.provideService(Scope.Scope, processScope),
-  );
-  // In a shared multi-session daemon, a single virtual session open failure must never kill the daemon.
-  const openShared = <A>(request: Effect.Effect<A, EffectAcpErrors.AcpError>) =>
-    withOpenLock(request);
-  return {
-    ...connection,
-    openSession: (sessionOptions) =>
-      connection.openSession(withoutProfileMcp(sessionOptions)).pipe(
-        Effect.map((virtualRuntime) => ({
-          ...virtualRuntime,
-          start: () => openShared(virtualRuntime.start()),
-          newSession: (options) =>
-            openShared(virtualRuntime.newSession(options && withoutProfileMcp(options))),
-          loadSession: (sessionId, options) =>
-            openShared(
-              virtualRuntime.loadSession(sessionId, options && withoutProfileMcp(options)),
-            ),
-          resumeSession: (sessionId, options) =>
-            openShared(
-              virtualRuntime.resumeSession(sessionId, options && withoutProfileMcp(options)),
-            ),
-          forkSession: (sessionId, options, meta) =>
-            openShared(
-              virtualRuntime.forkSession(sessionId, options && withoutProfileMcp(options), meta),
-            ),
-        })),
-      ),
+      open(runtime.forkSession(sessionId, wrapOptions(options), meta)),
   };
 });
 
@@ -693,6 +592,48 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       })
       .pipe(Effect.mapError(input.mapError));
     return unlisted ? (legacyAntigravityFamily(listed, resolved) ?? resolved) : resolved;
+  },
+);
+
+/** agy keeps the session's level when only the model is set, so an unpicked level is sent too. */
+export const applyAntigravityThinkingLevel = Effect.fn("applyAntigravityThinkingLevel")(
+  function* (input: {
+    readonly runtime: Pick<
+      AcpSessionRuntime.AcpSessionRuntime["Service"],
+      "getConfigOptions" | "setConfigOption"
+    >;
+    readonly modelSelection: ModelSelection;
+    /** The model `applyAntigravityAcpModelSelection` selected. */
+    readonly appliedModel: string | undefined;
+    readonly models: ReadonlyArray<ServerProviderModel>;
+  }): Effect.fn.Return<void, EffectAcpErrors.AcpError> {
+    const thinking = antigravityThinkingConfig(yield* input.runtime.getConfigOptions);
+    if (thinking === undefined) return;
+    const { model, options } = input.modelSelection;
+    // A saved 1.3 ID sets its own level and is not in the catalog, so it gets no default.
+    const slug = model === ANTIGRAVITY_DEFAULT_MODEL ? input.appliedModel : model;
+    const catalogDefault = getProviderOptionCurrentValue(
+      input.models
+        .find((entry) => entry.slug === slug)
+        ?.capabilities?.optionDescriptors?.find((descriptor) => descriptor.id === thinking.id),
+    );
+    const offered = collectSessionConfigOptionValues(thinking);
+    const level = [
+      options?.find((option) => option.id === thinking.id)?.value,
+      catalogDefault,
+    ].find((value) => typeof value === "string" && offered.includes(value));
+    if (level === undefined || level === thinking.currentValue) return;
+    yield* input.runtime.setConfigOption(thinking.id, level).pipe(
+      Effect.catchTags({
+        AcpRequestError: (error) =>
+          error.code === -32602
+            ? Effect.logDebug("Antigravity rejected the thinking level", {
+                optionId: thinking.id,
+                value: level,
+              })
+            : Effect.fail(error),
+      }),
+    );
   },
 );
 
