@@ -18,7 +18,7 @@ const APP_DISPLAY_NAME = isDevelopment ? "Context (Dev)" : "Context";
 const APP_BUNDLE_ID = isDevelopment
   ? `com.contextsystems.mac.dev.${devBundleIdSuffix || "local"}`
   : "com.contextsystems.mac";
-// `counsel` is where Counsel's sign-in returns to.
+// `counsel` is where the cloud sign-in returns to.
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["context-dev", "counsel"] : ["context", "counsel"];
 const LAUNCHER_VERSION = 24;
 const macIconPngPath = NodePath.join(repoRoot, "assets", "context", "macos-1024.png");

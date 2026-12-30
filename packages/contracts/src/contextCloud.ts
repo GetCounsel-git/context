@@ -1,5 +1,5 @@
 /**
- * Signing in to a Counsel cloud account from the desktop app. The main process makes the calls and
+ * Signing in to a Context cloud account from the desktop app. The main process makes the calls and
  * keeps the tokens; the window only ever learns which step comes next.
  */
 import * as Schema from "effect/Schema";

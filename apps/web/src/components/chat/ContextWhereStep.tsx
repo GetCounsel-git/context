@@ -1,6 +1,6 @@
 /**
  * The first screen of setup in the desktop app: run Context on this computer, or sign in to a
- * Counsel cloud account.
+ * Context cloud account.
  */
 import { claimCloudMessages, clearCloudMessages } from "./contextCloudMessages";
 import type {

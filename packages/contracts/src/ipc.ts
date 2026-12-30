@@ -1225,7 +1225,7 @@ export interface DesktopBridge {
   pickProjectFavicon: (initialPath?: string) => Promise<string | null>;
   pickThemeFiles: () => Promise<readonly PickedThemeFile[] | null>;
   setTheme: (theme: DesktopTheme) => Promise<void>;
-  /** Signing in to a Counsel cloud account. macOS only, since it comes back on `counsel://`. */
+  /** Signing in to a Context cloud account. macOS only, since it comes back on `counsel://`. */
   contextCloud?: (request: ContextCloudRequest) => Promise<ContextCloudResult>;
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;

@@ -1,5 +1,5 @@
 /**
- * Signs in to a Counsel cloud account and talks to it. Google and Microsoft open in the person's
+ * Signs in to a Context cloud account and talks to it. Google and Microsoft open in the person's
  * browser and come back on `counsel://`.
  */
 // Plain promises and Node APIs: one request per click, outside any Effect runtime.
@@ -85,7 +85,7 @@ async function call(
   if (response.status < 500 && typeof message === "string" && message !== "") {
     throw new (response.status === 404 ? Missing : Refused)(message);
   }
-  throw new Error(`Counsel answered ${response.status}`);
+  throw new Error(`The server answered ${response.status}`);
 }
 
 const post = (host: CloudAuthHost, path: string, body: Record<string, string>) =>
@@ -93,7 +93,7 @@ const post = (host: CloudAuthHost, path: string, body: Record<string, string>) =
 
 const text = (payload: Record<string, unknown>, key: string) => {
   const value = payload[key];
-  if (typeof value !== "string") throw new Error(`Counsel's answer had no ${key}`);
+  if (typeof value !== "string") throw new Error(`The answer had no ${key}`);
   return value;
 };
 
@@ -391,7 +391,7 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         url.searchParams.set("start_after", request.startAfter);
       }
       const { data, has_more } = await call(url, null, await accessToken(host));
-      if (!Array.isArray(data)) throw new Error("Counsel's answer had no messages");
+      if (!Array.isArray(data)) throw new Error("The answer had no messages");
       return { type: "messages", messages: data.map(toMessage), hasMore: has_more === true };
     }
     case "decide": {
@@ -413,7 +413,7 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         headers: { Authorization: `Bearer ${await accessToken(host)}` },
         signal: AbortSignal.timeout(60_000),
       });
-      if (!response.ok) throw new Error(`Counsel answered ${response.status}`);
+      if (!response.ok) throw new Error(`The server answered ${response.status}`);
       await host.saveDownload(request.name, new Uint8Array(await response.arrayBuffer()));
       return { type: "saved" };
     }
@@ -426,7 +426,7 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         headers: { Authorization: `Bearer ${await accessToken(host)}` },
         signal: AbortSignal.timeout(60_000),
       });
-      if (!response.ok) throw new Error(`Counsel answered ${response.status}`);
+      if (!response.ok) throw new Error(`The server answered ${response.status}`);
       return {
         type: "draftFile",
         mimeType: response.headers.get("content-type")?.split(";")[0] ?? "application/octet-stream",
