@@ -118,95 +118,108 @@ export function chatOutsideReaders(message: {
   return [...new Set(names)];
 }
 
-/** Slack's `<@U123>` mentions, shown as `@Name` when the name is known. */
-export function chatDisplayText(
-  text: string,
-  mentions: ReadonlyArray<{ readonly id: string; readonly name: string }>,
-): string {
-  return text.replace(/<@([A-Z0-9]+)(?:\|[^>]*)?>/gu, (whole, id: string) => {
-    const person = mentions.find((m) => m.id === id);
-    return person === undefined ? whole : `@${person.name}`;
-  });
+/** Someone (`@`) or a channel (`#`) a message names, under the name it is shown by. */
+export interface ChatTag {
+  readonly id: string;
+  readonly name: string;
+  /** `@` when unset. */
+  readonly sign?: ChatTagSign;
+}
+export type ChatTagSign = "@" | "#";
+
+const signOf = (tag: Pick<ChatTag, "sign">): ChatTagSign => tag.sign ?? "@";
+
+/** Slack's `<@U123>` and `<#C123>`, shown as `@Name` and `#channel` when the name is known. */
+export function chatDisplayText(text: string, tags: ReadonlyArray<ChatTag>): string {
+  return text.replace(
+    /<([@#])([A-Z0-9]+)(?:\|[^>]*)?>/gu,
+    (whole, sign: ChatTagSign, id: string) => {
+      const tag = tags.find((other) => signOf(other) === sign && other.id === id);
+      return tag === undefined ? whole : `${sign}${tag.name}`;
+    },
+  );
 }
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 
+/** A tag as shown, standing on its own: `#deal` is not the start of `#deal-team`. */
+const tagPattern = (tag: Pick<ChatTag, "name" | "sign">) =>
+  `(?<![\\w<])${signOf(tag)}${escapeRegExp(tag.name)}${signOf(tag) === "#" ? "(?![\\p{L}\\p{N}_-])" : "(?![\\w])"}`;
+
+/** Longest names first, so "@Ann Lee" isn't caught as "@Ann". */
+const byLength = <Tag extends Pick<ChatTag, "name">>(tags: ReadonlyArray<Tag>) =>
+  tags.filter((tag) => tag.name.trim() !== "").sort((a, b) => b.name.length - a.name.length);
+
 /**
- * The reverse of `chatDisplayText` for Slack: `@Name` for a known mention goes back to `<@ID>`,
- * longest names first so "@Ann Lee" isn't caught as "@Ann". Teams text is left as written.
+ * The reverse of `chatDisplayText` for Slack: a known `@Name` or `#channel` goes back to `<@ID>` or
+ * `<#ID>`. Teams text is left as written.
  */
 export function chatStoredText(
   platform: ChatPlatform,
   text: string,
-  mentions: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  tags: ReadonlyArray<ChatTag>,
 ): string {
   if (platform !== "slack") return text;
   let out = text;
-  const named = mentions.filter((m) => m.name.trim() !== "" && /^[A-Z0-9]+$/u.test(m.id));
-  for (const person of [...named].sort((a, b) => b.name.length - a.name.length)) {
-    out = out.replace(
-      new RegExp(`(^|[^\\w<])@${escapeRegExp(person.name)}(?![\\w])`, "gu"),
-      (_whole, before: string) => `${before}<@${person.id}>`,
-    );
+  for (const tag of byLength(tags)) {
+    if (!/^[A-Z0-9]+$/u.test(tag.id)) continue;
+    out = out.replace(new RegExp(tagPattern(tag), "gu"), () => `<${signOf(tag)}${tag.id}>`);
   }
   return out;
 }
 
 /**
- * Where `@Name` stands in the text as shown, in order: the runs the card highlights. Matched as
- * `chatStoredText` does, so a highlight is a real mention and one typed over stops being one.
+ * Where `@Name` and `#channel` stand in the text as shown, in order: the runs the card highlights.
+ * Matched as `chatStoredText` does, so a highlight is a real tag and one typed over stops being one.
  */
-export function chatMentionRanges(
+export function chatTagRanges(
   text: string,
-  mentions: ReadonlyArray<{ readonly name: string }>,
+  tags: ReadonlyArray<Pick<ChatTag, "name" | "sign">>,
 ): Array<{ readonly start: number; readonly end: number }> {
-  const names = mentions.map((m) => m.name).filter((name) => name.trim() !== "");
-  if (names.length === 0) return [];
-  const any = names
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegExp)
-    .join("|");
-  return [...text.matchAll(new RegExp(`(?<![\\w<])@(?:${any})(?![\\w])`, "gu"))].map((match) => ({
+  const any = byLength(tags).map(tagPattern).join("|");
+  if (any === "") return [];
+  return [...text.matchAll(new RegExp(any, "gu"))].map((match) => ({
     start: match.index,
     end: match.index + match[0].length,
   }));
 }
 
-const MAX_MENTION_QUERY = 30;
+const MAX_TAG_QUERY = 30;
 
 /**
- * The `@…` being typed just before the caret, or null: the `@` must start a word, and what follows
- * it must be one word and not a mention already.
+ * The `@…` or `#…` being typed just before the caret, or null: the sign must start a word, and what
+ * follows it must be one word and not a tag already.
  */
-export function chatPendingMention(
+export function chatPendingTag(
   text: string,
   caret: number,
   ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-): { readonly start: number; readonly query: string } | null {
-  const query = /(?:^|[\s(["])@([^\s@]*)$/u.exec(text.slice(0, caret))?.[1];
-  if (query === undefined || query.length > MAX_MENTION_QUERY) return null;
+): { readonly start: number; readonly sign: ChatTagSign; readonly query: string } | null {
+  const [, sign, query] = /(?:^|[\s(["])([@#])([^\s@#]*)$/u.exec(text.slice(0, caret)) ?? [];
+  if (query === undefined || query.length > MAX_TAG_QUERY) return null;
   const start = caret - query.length - 1;
   return ranges.some((range) => start >= range.start && start < range.end)
     ? null
-    : { start, query };
+    : { start, sign: sign === "#" ? "#" : "@", query };
 }
 
 /**
- * The people a message can mention, each under a name of their own: the card turns names back into
- * ids, so a second Sam Lee is "Sam Lee (2)". Those in `named` keep the names they were given.
+ * The tags a message can hold, each under a name of its own: the card turns names back into ids, so
+ * a second Sam Lee is "Sam Lee (2)". Those in `named` keep the names they were given.
  */
-export function chatMentionNames<Person extends { readonly id: string; readonly name: string }>(
-  named: ReadonlyArray<Person>,
-  others: ReadonlyArray<Person>,
-): ReadonlyArray<Person> {
+export function chatTagNames(
+  named: ReadonlyArray<ChatTag>,
+  others: ReadonlyArray<ChatTag>,
+): ReadonlyArray<ChatTag> {
   const all = [...named];
-  for (const person of others) {
-    if (all.some(({ id }) => id === person.id)) continue;
-    let name = person.name;
-    for (let n = 2; all.some((other) => other.name === name); n += 1) {
-      name = `${person.name} (${n})`;
+  for (const tag of others) {
+    const alike = all.filter((other) => signOf(other) === signOf(tag));
+    if (alike.some(({ id }) => id === tag.id)) continue;
+    let name = tag.name;
+    for (let n = 2; alike.some((other) => other.name === name); n += 1) {
+      name = `${tag.name} (${n})`;
     }
-    all.push(name === person.name ? person : { ...person, name });
+    all.push(name === tag.name ? tag : { ...tag, name });
   }
   return all;
 }

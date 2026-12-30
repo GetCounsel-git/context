@@ -1,60 +1,73 @@
 /**
  * The text of a Slack or Teams message, edited in place, with each mention highlighted where it
- * stands and people suggested after an `@`.
+ * and channel link stands, and people or channels suggested after an `@` or `#`.
  */
-import type { ChatMessagePerson } from "@t3tools/contracts/chatMessage";
-import type { ContextCloudPerson } from "@t3tools/contracts/contextCloud";
-import { chatMentionRanges, chatPendingMention } from "@t3tools/shared/chatMessage";
+import type { ContextCloudChannel, ContextCloudPerson } from "@t3tools/contracts/contextCloud";
+import {
+  chatPendingTag,
+  chatTagRanges,
+  type ChatTag,
+  type ChatTagSign,
+} from "@t3tools/shared/chatMessage";
 import { useGT } from "gt-react";
+import { HashIcon, LockIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Popover, PopoverPopup } from "../ui/popover";
 
+type Suggestion = ContextCloudPerson | ContextCloudChannel;
+
 /** Best match first; null when it couldn't be asked. */
-export type MentionSearch = (query: string) => Promise<ReadonlyArray<ContextCloudPerson> | null>;
+export type TagSearch = (
+  sign: ChatTagSign,
+  query: string,
+) => Promise<ReadonlyArray<Suggestion> | null>;
 
 const SEARCH_PAUSE_MS = 120;
 const SUGGESTIONS = 6;
 // A full list. The side is picked for one up front, so the list never flips as results come.
 const LIST_HEIGHT = 300;
 
-const NOBODY: ReadonlyArray<ContextCloudPerson> = [];
+const NOTHING: ReadonlyArray<Suggestion> = [];
+
+interface Pending {
+  readonly start: number;
+  readonly sign: ChatTagSign;
+  readonly query: string;
+}
 
 /**
- * Who the `@…` being typed could mean. Until the next answer comes, the last one stays up with only
- * those who still match, so a quick Enter never picks someone else.
+ * What the `@…` or `#…` being typed could mean. Until the next answer comes, the last one stays up with only
+ * what still matches, so a quick Enter never picks another.
  */
-function useSuggestions(
-  pending: { readonly start: number; readonly query: string } | null,
-  search: MentionSearch | undefined,
-) {
+function useSuggestions(pending: Pending | null, search: TagSearch | undefined) {
   const start = pending?.start ?? null;
+  const sign = pending?.sign ?? null;
   const query = pending?.query ?? null;
-  const [found, setFound] = useState<{
-    readonly start: number;
-    readonly query: string;
-    readonly people: ReadonlyArray<ContextCloudPerson>;
-  } | null>(null);
-  const ask = useEffectEvent((asked: string) => search?.(asked) ?? null);
+  const [found, setFound] = useState<
+    (Pending & { readonly items: ReadonlyArray<Suggestion> }) | null
+  >(null);
+  const ask = useEffectEvent((...asked: Parameters<TagSearch>) => search?.(...asked) ?? null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- searches Slack a pause after the last key
   useEffect(() => {
-    if (start === null || query === null) return;
+    if (start === null || sign === null || query === null) return;
     let current = true;
     const timer = window.setTimeout(async () => {
-      const people = await ask(query);
-      if (current) setFound({ start, query, people: people?.slice(0, SUGGESTIONS) ?? NOBODY });
+      const items = await ask(sign, query);
+      if (current) setFound({ start, sign, query, items: items?.slice(0, SUGGESTIONS) ?? NOTHING });
     }, SEARCH_PAUSE_MS);
     return () => {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [start, query]);
-  if (found === null || query === null || found.start !== start) return NOBODY;
-  if (found.query === query) return found.people;
+  }, [start, sign, query]);
+  if (found === null || query === null) return NOTHING;
+  if (found.start !== start || found.sign !== sign) return NOTHING;
+  if (found.query === query) return found.items;
   const typed = query.toLowerCase();
-  return found.people.filter(({ name, handle }) =>
-    `${name} ${handle ?? ""}`.toLowerCase().includes(typed),
+  return found.items.filter((item) =>
+    `${item.name} ${"handle" in item ? (item.handle ?? "") : ""}`.toLowerCase().includes(typed),
   );
 }
 
@@ -87,24 +100,43 @@ function PersonRow({ person }: { person: ContextCloudPerson }) {
   );
 }
 
+function ChannelRow({ channel }: { channel: ContextCloudChannel }) {
+  const gt = useGT();
+  const Icon = channel.isPrivate ? LockIcon : HashIcon;
+  const kind = channel.isPrivate ? gt`Private channel` : gt`Public channel`;
+  return (
+    <>
+      <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
+        <Icon className="size-4" aria-hidden />
+      </span>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate font-medium">{channel.name}</span>
+        <span className="truncate text-xs text-muted-foreground">
+          {channel.isMember ? kind : gt`${{ kind }} · you're not in it`}
+        </span>
+      </span>
+    </>
+  );
+}
+
 // The text and the field over it must break lines alike.
 const MESSAGE_TEXT = "col-start-1 row-start-1 min-w-0 text-sm whitespace-pre-wrap wrap-anywhere";
 
 /** A field can't style part of its text, so the words are drawn under it and its own are clear. */
 export function ChatMessageField({
   text,
-  mentions,
+  tags,
   readOnly,
   search,
   onPick,
   onChange,
 }: {
   text: string;
-  mentions: ReadonlyArray<ChatMessagePerson>;
+  tags: ReadonlyArray<ChatTag>;
   readOnly: boolean;
-  search: MentionSearch | undefined;
-  /** Takes someone from the suggestions, and answers with the name to write for them. */
-  onPick: (person: ContextCloudPerson) => string;
+  search: TagSearch | undefined;
+  /** Takes one of the suggestions, and answers with the name to write for it. */
+  onPick: (tag: ChatTag) => string;
   onChange: (text: string) => void;
 }) {
   const gt = useGT();
@@ -113,12 +145,17 @@ export function ChatMessageField({
   const [selected, setSelected] = useState<{ start: number; end: number } | null>(null);
   const [side, setSide] = useState<"top" | "bottom">("bottom");
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
-  const [highlight, setHighlight] = useState({ start: -1, query: "", index: 0 });
-  // Where the `@` is drawn, for the list to open under.
+  const [highlight, setHighlight] = useState<Pending & { readonly index: number }>({
+    start: -1,
+    sign: "@",
+    query: "",
+    index: 0,
+  });
+  // Where the `@` or `#` is drawn, for the list to open under.
   const [mark, setMark] = useState<HTMLSpanElement | null>(null);
 
-  const ranges = chatMentionRanges(text, mentions);
-  // A click selects the name after a mention's `@`: pick someone else, or type to search.
+  const ranges = chatTagRanges(text, tags);
+  // A click selects the name after the `@` or `#`: pick another, or type to search.
   const swapped = ranges.find(
     ({ start, end }) => selected?.start === start + 1 && selected.end === end,
   );
@@ -126,16 +163,22 @@ export function ChatMessageField({
     search === undefined || selected === null || readOnly
       ? null
       : swapped
-        ? { start: swapped.start, query: "" }
+        ? {
+            start: swapped.start,
+            sign: text[swapped.start] === "#" ? ("#" as const) : ("@" as const),
+            query: "",
+          }
         : selected.start === selected.end
-          ? chatPendingMention(text, selected.end, ranges)
+          ? chatPendingTag(text, selected.end, ranges)
           : null;
   const pending = typed !== null && typed.start !== dismissedAt ? typed : null;
-  const people = useSuggestions(pending, search);
-  const open = pending !== null && people.length > 0;
+  const items = useSuggestions(pending, search);
+  const open = pending !== null && items.length > 0;
   const activeIndex =
-    highlight.start === pending?.start && highlight.query === pending.query
-      ? Math.min(highlight.index, people.length - 1)
+    highlight.start === pending?.start &&
+    highlight.sign === pending.sign &&
+    highlight.query === pending.query
+      ? Math.min(highlight.index, items.length - 1)
       : 0;
 
   const syncCaret = (target: HTMLTextAreaElement) => {
@@ -144,14 +187,15 @@ export function ChatMessageField({
     setSide(below < LIST_HEIGHT && rect.top > below ? "top" : "bottom");
     setSelected({ start: target.selectionStart, end: target.selectionEnd });
   };
-  const pick = (person: ContextCloudPerson) => {
+  const pick = ({ id, name: called }: Suggestion) => {
     if (pending === null || selected === null) return;
-    const name = onPick(person);
+    const { sign } = pending;
+    const name = `${sign}${onPick({ id, name: called, sign })}`;
     field.current?.setSelectionRange(pending.start, selected.end);
     // Only where the message has no space or punctuation of its own.
     const spaced = /^(?:$|[\p{L}\p{N}])/u.test(text.slice(selected.end));
     // Unlike setting the text, this can be undone like any other typing.
-    document.execCommand("insertText", false, spaced ? `@${name} ` : `@${name}`);
+    document.execCommand("insertText", false, spaced ? `${name} ` : name);
   };
 
   const plain = (from: number, to: number): ReactNode =>
@@ -233,10 +277,10 @@ export function ChatMessageField({
           const bare = !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
           if (open && bare) {
             const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-            const active = people[activeIndex];
+            const active = items[activeIndex];
             const chosen = event.key === "Enter" || event.key === "Tab";
             if (step !== 0) {
-              const index = (activeIndex + step + people.length) % people.length;
+              const index = (activeIndex + step + items.length) % items.length;
               setHighlight({ ...pending, index });
             } else if (event.key === "Escape") setDismissedAt(pending.start);
             else if (chosen && active) pick(active);
@@ -278,10 +322,15 @@ export function ChatMessageField({
           initialFocus={false}
           finalFocus={false}
         >
-          <div id={listId} role="listbox" aria-label={gt`Mention a user`} className="-mx-1.5">
-            {people.map((person, index) => (
+          <div
+            id={listId}
+            role="listbox"
+            aria-label={pending?.sign === "#" ? gt`Link a channel` : gt`Mention a user`}
+            className="-mx-1.5"
+          >
+            {items.map((item, index) => (
               <div
-                key={person.id}
+                key={item.id}
                 id={`${listId}-${index}`}
                 role="option"
                 aria-selected={index === activeIndex}
@@ -296,9 +345,9 @@ export function ChatMessageField({
                 }}
                 // Keeps focus, and the caret, in the message.
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => pick(person)}
+                onClick={() => pick(item)}
               >
-                <PersonRow person={person} />
+                {"isMember" in item ? <ChannelRow channel={item} /> : <PersonRow person={item} />}
               </div>
             ))}
           </div>

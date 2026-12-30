@@ -12,11 +12,12 @@ import type {
 } from "@t3tools/contracts/chatMessage";
 import {
   chatDisplayText,
-  chatMentionNames,
+  chatTagNames,
   chatOffersBroadcast,
   chatOutsideReaders,
   chatPlatformName,
   chatStoredText,
+  type ChatTag,
   chatTargetDetail,
   chatTargetName,
 } from "@t3tools/shared/chatMessage";
@@ -25,7 +26,7 @@ import { useGT } from "gt-react";
 import { use, useEffect, useRef, useState, type FocusEvent } from "react";
 
 import { cn } from "~/lib/utils";
-import { ChatMessageField, type MentionSearch } from "./ChatMessageField";
+import { ChatMessageField, type TagSearch } from "./ChatMessageField";
 import { DraftAttachments } from "./DraftAttachments";
 import { type CardSource, useRefreshOnFocus } from "./contextCloudDrafts";
 import { AGENT_CARD } from "./TimelineRowParts";
@@ -134,12 +135,12 @@ export function ChatMessageCard({
 export function HeldChatMessageCard({
   messageId,
   source: lookup,
-  searchPeople,
+  search,
 }: {
   messageId: string;
   source: CardSource<ChatMessageActionInput, ChatMessageActionResult>;
-  /** Finds who an `@` could mean, where the card can ask. */
-  searchPeople?: MentionSearch;
+  /** Finds what an `@` or `#` could mean, where the card can ask. */
+  search?: TagSearch;
 }) {
   const gt = useGT();
   const [acted, setActed] = useState<Message | null>(null);
@@ -170,15 +171,18 @@ export function HeldChatMessageCard({
   const open = status === "pending" || status === "failed";
   const readOnly = !open || busy !== null || message?.locked === true;
   // Picked here from the suggestions; the message itself lists them once it is saved.
-  const [picked, setPicked] = useState<ReadonlyArray<ChatMessagePerson>>([]);
-  const mentions = chatMentionNames(picked, message?.mentions ?? []);
+  const [picked, setPicked] = useState<ReadonlyArray<ChatTag>>([]);
+  const tags = chatTagNames(picked, [
+    ...(message?.mentions ?? []),
+    ...(message?.channels ?? []).map((channel) => ({ ...channel, sign: "#" as const })),
+  ]);
   const stored = message?.fields ?? null;
   const shown: ChatMessageFields | null =
-    edits ?? (stored === null ? null : { ...stored, text: chatDisplayText(stored.text, mentions) });
+    edits ?? (stored === null ? null : { ...stored, text: chatDisplayText(stored.text, tags) });
   const toStored = (fields: ChatMessageFields): ChatMessageFields =>
     message === null
       ? fields
-      : { ...fields, text: chatStoredText(message.platform, fields.text, mentions) };
+      : { ...fields, text: chatStoredText(message.platform, fields.text, tags) };
   const edit = (patch: Partial<ChatMessageFields>) => {
     if (shown !== null) setEdits({ ...shown, ...patch });
   };
@@ -482,14 +486,15 @@ export function HeldChatMessageCard({
           ) : null}
           <ChatMessageField
             text={shown.text}
-            mentions={mentions}
+            tags={tags}
             readOnly={readOnly}
-            search={message.platform === "slack" ? searchPeople : undefined}
-            onPick={(person) => {
-              const known = chatMentionNames(mentions, [{ ...person, external: false }]);
-              const mention = known.find(({ id }) => id === person.id);
-              if (mention && !picked.includes(mention)) setPicked([...picked, mention]);
-              return mention?.name ?? person.name;
+            search={message.platform === "slack" ? search : undefined}
+            onPick={(chosen) => {
+              const tag = chatTagNames(tags, [chosen]).find(
+                ({ id, sign = "@" }) => id === chosen.id && sign === chosen.sign,
+              );
+              if (tag && !picked.includes(tag)) setPicked([...picked, tag]);
+              return tag?.name ?? chosen.name;
             }}
             onChange={(text) => edit({ text })}
           />

@@ -300,6 +300,19 @@ const readPeople = Schema.decodeUnknownSync(
   }),
 );
 
+const readChannels = Schema.decodeUnknownSync(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        is_private: Schema.Boolean,
+        is_member: Schema.Boolean,
+      }),
+    ),
+  }),
+);
+
 /** How long a send is followed. */
 const SEND_FOLLOW_MS = 45_000;
 
@@ -433,14 +446,28 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         data: new Uint8Array(await response.arrayBuffer()),
       };
     }
-    case "people": {
-      const url = new URL("/api/v1/ios/outbox-people", host.apiUrl || DEFAULT_API_URL);
+    case "people":
+    case "channels": {
+      const url = new URL(`/api/v1/ios/outbox-${request.type}`, host.apiUrl || DEFAULT_API_URL);
       url.searchParams.set("destination", request.platform);
       url.searchParams.set("q", request.query);
-      const { data } = readPeople(await call(url, null, await accessToken(host)));
+      const found = await call(url, null, await accessToken(host));
+      if (request.type === "channels") {
+        return {
+          type: "channels",
+          channels: readChannels(found).data.map(({ is_private, is_member, ...channel }) => ({
+            ...channel,
+            isPrivate: is_private,
+            isMember: is_member,
+          })),
+        };
+      }
       return {
         type: "people",
-        people: data.map(({ image_url, ...person }) => ({ ...person, imageUrl: image_url })),
+        people: readPeople(found).data.map(({ image_url, ...person }) => ({
+          ...person,
+          imageUrl: image_url,
+        })),
       };
     }
     case "socket": {

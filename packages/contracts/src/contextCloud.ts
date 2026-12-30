@@ -83,6 +83,15 @@ export const ContextCloudPerson = Schema.Struct({
 });
 export type ContextCloudPerson = typeof ContextCloudPerson.Type;
 
+/** A channel a message can link to. */
+export const ContextCloudChannel = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  isPrivate: Schema.Boolean,
+  isMember: Schema.Boolean,
+});
+export type ContextCloudChannel = typeof ContextCloudChannel.Type;
+
 export const ContextCloudProvider = Schema.Literals(["google", "microsoft"]);
 export type ContextCloudProvider = typeof ContextCloudProvider.Type;
 
@@ -152,9 +161,9 @@ export const ContextCloudRequest = Schema.Union([
     /** For `detach`, one of the draft's own files. */
     fileId: Schema.optionalKey(Text),
   }),
-  /** Who `@query` could mean in a message there. */
+  /** Who `@query`, or which channels `#query`, could mean in a message there. */
   Schema.Struct({
-    type: Schema.Literal("people"),
+    type: Schema.Literals(["people", "channels"]),
     platform: ChatMessagePlatform,
     query: Schema.String.check(Schema.isMaxLength(40)),
   }),
@@ -188,6 +197,10 @@ export const ContextCloudResult = Schema.Union([
   Schema.Struct({ type: Schema.Literal("draft"), draft: Schema.NullOr(ContextCloudDraft) }),
   /** Best match first. */
   Schema.Struct({ type: Schema.Literal("people"), people: Schema.Array(ContextCloudPerson) }),
+  Schema.Struct({
+    type: Schema.Literal("channels"),
+    channels: Schema.Array(ContextCloudChannel),
+  }),
   Schema.Struct({ type: Schema.Literal("saved") }),
   Schema.Struct({
     type: Schema.Literal("draftFile"),

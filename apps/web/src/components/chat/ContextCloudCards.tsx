@@ -127,9 +127,11 @@ function CloudChatCard({ id }: { id: string }) {
   return (
     <HeldChatMessageCard
       messageId={id}
-      searchPeople={async (query) => {
+      search={async (sign, query) => {
         const cloud = window.desktopBridge?.contextCloud;
-        const result = await cloud?.({ type: "people", platform, query }).catch(() => null);
+        const type = sign === "#" ? "channels" : "people";
+        const result = await cloud?.({ type, platform, query }).catch(() => null);
+        if (result?.type === "channels") return result.channels;
         return result?.type === "people" ? result.people : null;
       }}
       source={{

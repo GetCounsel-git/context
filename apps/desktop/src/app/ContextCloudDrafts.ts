@@ -57,6 +57,7 @@ const readOutbox = Schema.decodeUnknownSync(
     is_external: Schema.optional(Schema.NullOr(Schema.Boolean)),
     text: Schema.String,
     mentions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    channels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
     in_thread: Schema.Boolean,
     broadcast: Schema.Boolean,
     editable: Schema.Boolean,
@@ -255,6 +256,10 @@ export function toOutboxDraft(payload: unknown): ContextCloudDraft {
         id: personId,
         name,
         external: false,
+      })),
+      channels: Object.entries(message.channels ?? {}).map(([channelId, name]) => ({
+        id: channelId,
+        name,
       })),
       status: SENDING.has(status)
         ? "sending"
