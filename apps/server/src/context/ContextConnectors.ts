@@ -12,6 +12,7 @@ import type {
   ContextConnectorStatus,
 } from "@t3tools/contracts/contextConnectors";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   ClaudeSettings,
   CodexSettings,
@@ -52,6 +53,7 @@ import {
   resolveClaudeHomePath,
 } from "../provider/Drivers/ClaudeHome.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { IS_LOCAL_CONTEXT_MODE } from "./ContextMode.ts";
 import { CLAUDE_PRIMARY_INSTANCE_ID, ContextUsageFallback } from "./ContextUsageFallback.ts";
@@ -92,6 +94,14 @@ const connectorStatus = ({ status }: McpServerStatus): ContextConnectorStatus =>
   return status === "connected" ? "connected" : "unknown";
 };
 
+const isUsableConnectorProvider = (provider: ServerProvider) =>
+  provider.enabled &&
+  (provider.driver === "claudeAgent" || provider.driver === "codex") &&
+  (provider.auth.status === "authenticated" ||
+    (provider.installed &&
+      provider.status === "ready" &&
+      provider.auth.status !== "unauthenticated"));
+
 export class ContextConnectors extends Context.Service<
   ContextConnectors,
   {
@@ -111,13 +121,14 @@ export const make = Effect.gen(function* () {
   const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
 
   const usageFallback = yield* Effect.serviceOption(ContextUsageFallback);
+  const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const codex = yield* makeCodexAppServerHelper();
   /** Single-flight map so concurrent checks for the same provider instance share one probe. */
   const inFlight = new Map<string, Deferred.Deferred<ContextConnectorsResult>>();
 
   const instances = serverSettings.getSettings.pipe(Effect.map(deriveProviderInstanceConfigMap));
 
-  /** The provider chosen for the main chat, even while another stands in at a usage limit. */
+  /** The provider whose apps apply: the main chat's own when connectable, else a signed-in Claude or ChatGPT. */
   const mainInstance = Effect.fn("ContextConnectors.mainInstance")(function* ({
     instanceId,
   }: ContextConnectorsInput) {
@@ -136,8 +147,46 @@ export const make = Effect.gen(function* () {
         targetId = preferred?.instanceId;
       }
     }
+    const configured = yield* instances;
     const resolvedId = targetId ?? CLAUDE_PRIMARY_INSTANCE_ID;
-    return { instanceId: resolvedId, instance: (yield* instances)[resolvedId] };
+    const primary = configured[resolvedId];
+    if (Option.isSome(providerRegistry)) {
+      const providers = yield* providerRegistry.value.getProviders.pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      const primaryProvider = providers.find((provider) => provider.instanceId === resolvedId);
+      const primaryUsable =
+        primary !== undefined &&
+        serviceOf(primary) !== null &&
+        resolveProviderInstanceEnabled(primary) &&
+        (primaryProvider === undefined || isUsableConnectorProvider(primaryProvider));
+      if (primaryUsable) {
+        return { instanceId: resolvedId, instance: primary };
+      }
+      const fallback = (["claudeAgent", "codex"] as const).flatMap((driver) =>
+        providers
+          .filter((provider) => {
+            const config = configured[provider.instanceId];
+            return (
+              provider.driver === driver &&
+              isUsableConnectorProvider(provider) &&
+              config !== undefined &&
+              resolveProviderInstanceEnabled(config)
+            );
+          })
+          .toSorted((a, b) =>
+            a.instanceId === driver
+              ? -1
+              : b.instanceId === driver
+                ? 1
+                : a.instanceId.localeCompare(b.instanceId),
+          ),
+      )[0];
+      if (fallback !== undefined) {
+        return { instanceId: fallback.instanceId, instance: configured[fallback.instanceId] };
+      }
+    }
+    return { instanceId: resolvedId, instance: primary };
   });
 
   const serviceOf = (

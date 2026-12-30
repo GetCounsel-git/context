@@ -954,6 +954,25 @@ const T3_MCP_SERVER_NAME_RE = /^t3[-_ ]?code(?:_[0-9a-f]{8})?$/i;
 const normalizeT3McpServerName = (server: string): string =>
   T3_MCP_SERVER_NAME_RE.test(server) ? "t3-code" : server;
 
+const CONTEXT_MESSAGING_MCP_SERVER = "context_messaging";
+// Multi-session agy hashes subsequent MCP configs as `context_messaging_<8hex>`.
+const CONTEXT_MESSAGING_MCP_SERVER_RE = /^context_messaging(?:_[0-9a-f]{8})?$/i;
+const CONTEXT_MESSAGING_MCP_TOOLS: ReadonlySet<string> = new Set([
+  "send_message",
+  "react",
+  "memory",
+]);
+const CONTEXT_MESSAGING_MCP_TITLE_RE =
+  /^mcp_context_messaging(?:_[0-9a-f]{8})?_(?<tool>send_message|react|memory)$/;
+
+const normalizeKnownMcpIdentity = (identity: AcpMcpToolCallIdentity): AcpMcpToolCallIdentity =>
+  CONTEXT_MESSAGING_MCP_SERVER_RE.test(identity.server) &&
+  CONTEXT_MESSAGING_MCP_TOOLS.has(identity.tool)
+    ? identity.server === CONTEXT_MESSAGING_MCP_SERVER
+      ? identity
+      : { ...identity, server: CONTEXT_MESSAGING_MCP_SERVER }
+    : identity;
+
 // Known T3 inventory gates matches, so server-name separators can stay loose. Kiro titles "@t3-code/<tool>".
 const T3_MCP_TITLE_CALL =
   /^(?:@|mcp[-_]{1,2})?t3[-_ ]?code(?:_[0-9a-f]{8})?[-_.:/ ]{1,3}(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)(?::.*)?$/i;
@@ -985,7 +1004,9 @@ function unwrapT3ToolCallProxy(
 ): AcpMcpToolCallIdentity {
   const normalizedServer = normalizeT3McpServerName(identity.server);
   const normalizedIdentity =
-    normalizedServer === identity.server ? identity : { ...identity, server: normalizedServer };
+    normalizedServer === identity.server
+      ? normalizeKnownMcpIdentity(identity)
+      : { ...identity, server: normalizedServer };
   if (normalizedServer !== "t3-code" || identity.tool !== T3_MCP_TOOL_CALL_PROXY) {
     return normalizedIdentity;
   }
@@ -1091,7 +1112,7 @@ export function extractMcpToolCallIdentity(
       metaToolName.startsWith(prefix),
     );
     const tool = prefix === undefined ? metaToolName : metaToolName.slice(prefix.length);
-    return tool ? { server: metaServerId, tool } : undefined;
+    return tool ? normalizeKnownMcpIdentity({ server: metaServerId, tool }) : undefined;
   }
   // OMP mounts MCP tools as xd://mcp__<server>_<tool> devices and calls them by writing JSON
   // args; a read of the same path only fetches the tool's docs.
@@ -1140,8 +1161,15 @@ export function extractMcpToolCallIdentity(
       return { server: "t3-code", tool: qualified[2] };
     }
     if (qualified?.[1] && qualified[2] && !T3_MCP_SERVER_NAME_RE.test(qualified[1]))
-      return { server: qualified[1], tool: qualified[2] };
+      return normalizeKnownMcpIdentity({ server: qualified[1], tool: qualified[2] });
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
+    const contextMessagingTool = CONTEXT_MESSAGING_MCP_TITLE_RE.exec(name)?.groups?.tool;
+    if (
+      contextMessagingTool !== undefined &&
+      CONTEXT_MESSAGING_MCP_TOOLS.has(contextMessagingTool)
+    ) {
+      return { server: CONTEXT_MESSAGING_MCP_SERVER, tool: contextMessagingTool };
+    }
     const qualifiedMatch = T3_MCP_TITLE_CALL.exec(name) ?? T3_MCP_TITLE_SUFFIX_CALL.exec(name);
     if (qualifiedMatch?.groups?.tool === T3_MCP_TOOL_CALL_PROXY) {
       return unwrapT3ToolCallProxy({ server: "t3-code", tool: T3_MCP_TOOL_CALL_PROXY }, rawInput);

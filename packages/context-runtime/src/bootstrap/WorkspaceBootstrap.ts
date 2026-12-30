@@ -9,6 +9,7 @@ import { MemoryStore, memoryDirForWorkspacesRoot } from "../memory/MemoryStore.t
 import { SCOUT_FOLDER_SLUG } from "../schedules/BuiltInSchedules.ts";
 import {
   DOCS_AND_SPREADSHEETS_SKILL,
+  FIRST_LOOK_SKILL,
   GET_TO_KNOW_USER_SKILL,
   GITHUB_REPOS_SKILL,
   RECURRING_SCHEDULES_SKILL,
@@ -298,6 +299,9 @@ export function bootstrapLocalContextWorkspace(
     }
     if (syncManagedSkill(skillsDir, "get-to-know-user", GET_TO_KNOW_USER_SKILL)) {
       syncedSkills.push("get-to-know-user");
+    }
+    if (syncManagedSkill(skillsDir, "first-look", FIRST_LOOK_SKILL)) {
+      syncedSkills.push("first-look");
     }
     if (options.includeGitHubSkill === true) {
       if (syncManagedSkill(skillsDir, "github-repos", GITHUB_REPOS_SKILL)) {

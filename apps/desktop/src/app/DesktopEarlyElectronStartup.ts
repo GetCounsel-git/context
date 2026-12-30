@@ -46,6 +46,37 @@ const EarlyDesktopSettingsJson = fromLenientJson(
 );
 const decodeEarlyDesktopSettingsJson = Schema.decodeSync(EarlyDesktopSettingsJson);
 
+const MockKeychainPackageMetadataJson = Schema.fromJsonString(
+  Schema.Struct({
+    t3codeMockKeychain: Schema.optionalKey(Schema.Boolean),
+  }),
+);
+const decodeMockKeychainPackageMetadataJson = Schema.decodeSync(MockKeychainPackageMetadataJson);
+
+export function shouldUseMockKeychainOnMac(input: {
+  readonly env: NodeJS.ProcessEnv;
+  readonly isPackaged: boolean;
+  readonly appPath: string;
+  readonly joinPath: JoinPath;
+  readonly readFileString: (path: string) => string;
+}): boolean {
+  if (input.env.T3CODE_DESKTOP_REAL_KEYCHAIN === "1") {
+    return false;
+  }
+  if (!input.isPackaged) {
+    return true;
+  }
+  try {
+    return (
+      decodeMockKeychainPackageMetadataJson(
+        input.readFileString(input.joinPath(input.appPath, "package.json")),
+      ).t3codeMockKeychain === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 const isDevelopmentEnvironment = (env: NodeJS.ProcessEnv): boolean =>
   trimNonEmpty(env.VITE_DEV_SERVER_URL) !== null;
 

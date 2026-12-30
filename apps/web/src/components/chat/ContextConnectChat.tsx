@@ -8,6 +8,7 @@ import type {
   ContextConnectorsResult,
   ContextConnectorStatus,
 } from "@t3tools/contracts/contextConnectors";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { resolveContextAppOffers } from "@t3tools/shared/contextConnectorPages";
 import { T, useGT } from "gt-react";
@@ -137,12 +138,18 @@ export interface ConnectorCheck {
   readonly recheck: () => void;
 }
 
-/** Which apps are connected to the account the main chat runs on, asked again when that changes. */
-export function useConnectorCheck(environmentId: EnvironmentId | null): ConnectorCheck {
-  const instanceId = useQuietThreadShellSelector(
-    environmentId && scopeThreadRef(environmentId, CONTEXT_COORDINATOR_THREAD_ID),
+/** Which apps are connected to the given account, or the main chat's account when omitted. */
+export function useConnectorCheck(
+  environmentId: EnvironmentId | null,
+  targetInstanceId?: ProviderInstanceId | null,
+): ConnectorCheck {
+  const mainInstanceId = useQuietThreadShellSelector(
+    targetInstanceId === undefined && environmentId
+      ? scopeThreadRef(environmentId, CONTEXT_COORDINATOR_THREAD_ID)
+      : null,
     (shell) => shell?.modelSelection.instanceId ?? null,
   );
+  const instanceId = targetInstanceId === undefined ? mainInstanceId : targetInstanceId;
   const query =
     environmentId && instanceId
       ? serverEnvironment.contextConnectors({ environmentId, input: { instanceId } })

@@ -72,13 +72,13 @@ const ROLE_PRESETS: Record<
   Partial<Record<string, { readonly model: string; readonly effort: string }>>
 > = {
   coordinator: {
-    claudeAgent: { model: "claude-opus-5-5", effort: "low" },
+    claudeAgent: { model: "claude-opus-5-6", effort: "low" },
     codex: { model: "gpt-6.2-sol", effort: "low" },
-    antigravity: { model: "gemini-4-neon", effort: "low" },
+    antigravity: { model: "gemini-4-neon", effort: "medium" },
     counsel: { model: "gpt-6.2-sol", effort: "low" },
   },
   schedule: {
-    claudeAgent: { model: "claude-opus-5-5", effort: "medium" },
+    claudeAgent: { model: "claude-opus-5-6", effort: "medium" },
     codex: { model: "gpt-6.2-sol", effort: "medium" },
     antigravity: { model: "gemini-4-neon", effort: "high" },
     counsel: { model: "gpt-6.2-sol", effort: "medium" },
@@ -1387,6 +1387,48 @@ const makeCoordinatorWorker = Effect.gen(function* () {
       ),
   );
 
+  // The model chosen in setup or Settings is the authority once there is one: it moves the existing
+  // main chat, whose next turn then runs on it. A provider can't change mid-turn, so a refused move
+  // is made again when the turn ends.
+  const serverSettings = yield* ServerSettingsService.ServerSettingsService;
+  const applyChosenModel = Effect.gen(function* () {
+    const chosen = (yield* serverSettings.getSettings).coordinatorModelSelection;
+    if (chosen === null) return;
+    const preferred = yield* fallback.getCoordinatorPreferred;
+    if (preferred === null || !modelSelectionsEqual(preferred, chosen)) {
+      yield* fallback.updateCoordinatorPreference({ ...chosen, clearCooldown: false });
+    }
+    const shell = yield* threads.getThreadShell(CONTEXT_COORDINATOR_THREAD_ID);
+    if (shell === null || shell.deletedAt !== null) return;
+    const { selection } = yield* fallback.resolveForCoordinator(chosen, {
+      projectId: shell.projectId,
+    });
+    const target = selection ?? chosen;
+    if (modelSelectionsEqual(shell.modelSelection, target)) return;
+    yield* threads.dispatch({
+      type: "thread.model-selection.set",
+      commandId: CommandId.make(
+        `context-chosen-model:${target.model}:${yield* Clock.currentTimeMillis}`,
+      ),
+      threadId: CONTEXT_COORDINATOR_THREAD_ID,
+      modelSelection: target,
+    });
+  }).pipe(
+    Effect.catchTags({ OrchestratorProviderSelectionBusyError: () => Effect.void }),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("context.usage_fallback.chosen_model_failed", { cause }),
+    ),
+  );
+  yield* Stream.fromEffect(serverSettings.getSettings).pipe(
+    Stream.concat(serverSettings.streamChanges),
+    Stream.map((settings) => settings.coordinatorModelSelection),
+    Stream.changesWith(
+      (a, b) => a === b || (a !== null && b !== null && modelSelectionsEqual(a, b)),
+    ),
+    Stream.runForEach(() => applyChosenModel),
+    forkParked,
+  );
+
   yield* forkParked(
     Stream.runForEach(orchestrator.streamDomainEvents, (event) => {
       if (event.type !== "run.updated") {
@@ -1402,7 +1444,11 @@ const makeCoordinatorWorker = Effect.gen(function* () {
         return Effect.void;
       }
       if (event.payload.status === "failed") {
-        return handleFailedRun(event.payload.id).pipe(Effect.forkDetach, Effect.asVoid);
+        return handleFailedRun(event.payload.id).pipe(
+          Effect.andThen(applyChosenModel),
+          Effect.forkDetach,
+          Effect.asVoid,
+        );
       }
       if (
         event.payload.status === "completed" ||
@@ -1410,6 +1456,7 @@ const makeCoordinatorWorker = Effect.gen(function* () {
         event.payload.status === "cancelled"
       ) {
         return clearActiveChainIfMatch(event.payload.userMessageId).pipe(
+          Effect.andThen(applyChosenModel),
           Effect.forkDetach,
           Effect.asVoid,
         );

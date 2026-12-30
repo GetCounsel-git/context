@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
+import { ContextModelsSettings } from "./ContextModelsSettings";
 import { EmailSignatureSettings } from "./EmailSignatureSettings";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
@@ -1343,6 +1344,12 @@ export function ChatSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      {isElectron ? (
+        <SettingsSection id="default-models" title={gt`Default models`}>
+          <ContextModelsSettings />
+        </SettingsSection>
+      ) : null}
+
       {isElectron ? (
         <SettingsSection id="email" title={gt`Email`}>
           <EmailSignatureSettings />

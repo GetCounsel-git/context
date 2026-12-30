@@ -685,6 +685,12 @@ export function applyServerSettingsPatch(
     ...(patch.fallbackModelSelection !== undefined
       ? { fallbackModelSelection: patch.fallbackModelSelection }
       : {}),
+    ...(patch.coordinatorModelSelection !== undefined
+      ? { coordinatorModelSelection: patch.coordinatorModelSelection }
+      : {}),
+    ...(patch.workerModelSelection !== undefined
+      ? { workerModelSelection: patch.workerModelSelection }
+      : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),

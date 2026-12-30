@@ -1015,6 +1015,20 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "main-assistant-model",
+    title: msg("Main assistant"),
+    to: "/settings/chat",
+    desktopOnly: true,
+    searchTerms: [msg("default model provider reasoning effort Claude ChatGPT")],
+  },
+  {
+    id: "worker-model",
+    title: msg("Workers"),
+    to: "/settings/chat",
+    desktopOnly: true,
+    searchTerms: [msg("default model provider reasoning effort background tasks")],
+  },
+  {
     id: "thread-replies-in-main-chat",
     title: msg("Show thread replies in the main chat"),
     to: "/settings/chat",

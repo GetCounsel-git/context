@@ -1,8 +1,7 @@
 /**
- * Setup for Context's main chat: its own screens in place of the chat, one step at a time. Sign in to
- * a provider, connect the apps work lives in, then let Context learn how they work. Skipping a step
- * leads to the next one, and what is still missing is one quiet line in the chat. All of it is only
- * drawn here: it costs no usage, and the model never sees it.
+ * Setup screens over Context's main chat, one step at a time. Leaving the apps step starts
+ * learning in the background; skipping leads to the next step, and anything left undone is one
+ * quiet line in the chat. Drawn client-side only: it costs no usage and the model never sees it.
  */
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
@@ -18,7 +17,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { managedInstanceLocks } from "@t3tools/client-runtime/provider-instance-settings";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
 import { isWebUrl } from "@t3tools/shared/url";
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
@@ -35,10 +34,12 @@ import {
   type ReactNode,
 } from "react";
 
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
+import {
+  readEnvironmentSettings,
+  usePersistEnvironmentProviderInstanceMutation,
+} from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import {
   agentSetupSteps,
@@ -58,6 +59,8 @@ import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/sess
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { DefaultModelsStep } from "../onboarding/ContextDefaultModels";
+import { HowItWorksStep, ProactivityStep } from "../onboarding/ContextIntro";
 import { CodeForm, useWelcomeSetup, type WelcomeSetup } from "../onboarding/WelcomeAgentSetup";
 import { ProviderAuthCredentialsForm } from "../settings/ProviderAuthenticationSection";
 import { Button, InlineButton } from "../ui/button";
@@ -77,11 +80,13 @@ import {
 } from "./ContextConnectChat";
 import { ContextWhereStep } from "./ContextWhereStep";
 import {
+  appsProvider,
   appStatus,
   connectedApps,
   type ContextConnectApp,
-  coordinatorModelSelection,
   deriveLearningStatus,
+  hasLearningAttempt,
+  isAppsProviderChecking,
   isMailMissing,
   isProviderUsable,
   type LearningFailureReason,
@@ -89,10 +94,12 @@ import {
   mainChatOption,
   mainChatSignIn,
   offeredApps,
+  presetModelSelection,
   setupApp,
   type SetupProvider,
   setupProviders,
 } from "./contextConnect.logic";
+import { releaseMainChatPick, useSaveContextModels } from "./contextModels";
 import { SetupScreen, type SetupStepProps } from "./ContextSetupScreen";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
@@ -100,11 +107,16 @@ const QUIET = { reportFailure: false, reportDefect: false } as const;
 
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 
-/** Setup's steps, in order. A step's id is saved while setup is on it. */
+/**
+ * Setup's steps, in order. A step's id is saved while setup is on it.
+ * Order: providers → apps → how_it_works → default_models → proactivity → done.
+ */
 const SETUP_STEPS = [
   { id: "sign_in", Screen: SignInStep },
   { id: "apps", Screen: AppsStep },
-  { id: "learn", Screen: LearnStep },
+  { id: "how_it_works", Screen: HowItWorksStep },
+  { id: "default_models", Screen: DefaultModelsStep },
+  { id: "proactivity", Screen: ProactivityStep },
 ] as const satisfies ReadonlyArray<{ id: string; Screen: ComponentType<SetupStepProps> }>;
 
 type SetupStep = (typeof SETUP_STEPS)[number]["id"];
@@ -123,6 +135,8 @@ export const ContextSetupProgress = Schema.Struct({
   picked: Schema.optionalKey(Schema.String),
   /** The one-line note that email isn't connected was closed. */
   reminderHidden: Schema.Boolean,
+  /** User left the apps step and consented to learning; cleared once the kickoff succeeds. */
+  learningPending: Schema.optionalKey(Schema.Boolean),
   /** The attempt at learning whose failure was put off. */
   learningPutOffAttempt: Schema.optionalKey(Schema.Int),
 });
@@ -777,25 +791,28 @@ function SignInStep({
 }
 
 /** The apps this account can connect. Any of them will do, so none has to come before another. */
-function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
+function AppsStep({ options, running, check, onBack, onNext }: SetupStepProps) {
   const gt = useGT();
-  const connectable =
-    running !== undefined && running.service !== null && isProviderUsable(running.provider);
+  const signedIn = running !== undefined && isProviderUsable(running.provider);
+  const connector = appsProvider(options, running);
+  const checkingProviders = connector === undefined && isAppsProviderChecking(options);
+  const connectable = connector !== undefined;
   const result = check.data;
   const statusOf = (app: ContextConnectApp) => (result ? appStatus(result, app) : "unknown");
   const { waitingFor, open, ...opened } = useOpenConnector(statusOf, check);
   const problemWith = useConnectProblem(result);
   useRecheckOnFocus(connectable, check.recheck);
-  const listed = result?.state === "listed" || result?.state === "empty";
+  const listed = connectable && (result?.state === "listed" || result?.state === "empty");
   const noAccount = connectable && result?.state === "no_account";
-  const nothingToConnect = !connectable || noAccount;
-  const anyConnected = result !== null && connectedApps(result).length > 0;
-  const service = SERVICE_NAMES[result?.service ?? "claude"];
+  const unavailable = !connectable && !checkingProviders;
+  const nothingToConnect = unavailable || noAccount;
+  const anyConnected = connectable && result !== null && connectedApps(result).length > 0;
+  const service = SERVICE_NAMES[result?.service ?? connector?.service ?? "claude"];
   return (
     <SetupScreen
       title={gt`Connect your apps`}
       line={
-        !connectable
+        unavailable
           ? gt`Apps need Claude or ChatGPT.`
           : noAccount
             ? gt`Apps need a ${{ service }} account. You're using an API key.`
@@ -832,7 +849,7 @@ function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
             );
           })}
         </ul>
-      ) : check.isPending || (result === null && !check.failed) ? (
+      ) : checkingProviders || check.isPending || (result === null && !check.failed) ? (
         <BusyLine>
           <T>Checking your apps…</T>
         </BusyLine>
@@ -846,86 +863,34 @@ function AppsStep({ running, check, onBack, onNext }: SetupStepProps) {
           </Button>
         </div>
       )}
-    </SetupScreen>
-  );
-}
-
-/** Asks before anything is read. Once it starts, Context says so in the chat, where it reports back. */
-function LearnStep({ environmentId, running, check, onBack, onNext, onSignIn }: SetupStepProps) {
-  const gt = useGT();
-  const getToKnow = useGetToKnow(environmentId);
-  const [state, setState] = useState<"idle" | "starting" | "failed">("idle");
-  const start = async () => {
-    setState("starting");
-    if (await getToKnow()) onNext();
-    else setState("failed");
-  };
-  const signedIn = running !== undefined && isProviderUsable(running.provider);
-  const apps = check.data ? connectedApps(check.data) : [];
-  return (
-    <SetupScreen
-      title={gt`Let me learn how you work`}
-      line={
-        !signedIn ? (
-          <T>Sign in first, so I have something to run on.</T>
-        ) : apps.length > 0 ? (
-          <T>I'll read about 90 days from these apps. Nothing is sent or changed.</T>
+      <p className={cn("text-xs text-pretty text-muted-foreground", !nothingToConnect && "mt-4")}>
+        {signedIn ? (
+          <T>
+            Once you continue, I'll start getting to know your work, reading recent activity from
+            the apps you connect and the names of your recent coding projects. I won't message
+            anyone or change anything.
+          </T>
         ) : (
           <T>
-            I'll read what I can from your apps and ask you about the rest. Nothing is sent or
-            changed.
+            Once you sign in, I'll start getting to know your work, reading recent activity from the
+            apps you connect and the names of your recent coding projects. I won't message anyone or
+            change anything.
           </T>
-        )
-      }
-      onBack={onBack}
-      onSkip={onNext}
-      next={
-        !signedIn ? (
-          <Button size="sm-pill" variant="inverse" onClick={onSignIn}>
-            <T>Sign in</T>
-          </Button>
-        ) : (
-          <Button
-            size="sm-pill"
-            variant="inverse"
-            disabled={state === "starting"}
-            onClick={() => void start()}
-          >
-            {state === "failed" ? <T>Try again</T> : <T>Start learning</T>}
-          </Button>
-        )
-      }
-    >
-      <ul className={LIST}>
-        {apps.map((app) => {
-          const { icon: AppIcon, name } = APPS[app];
-          return (
-            <li key={app} className={LIST_ROW}>
-              <ChoiceRow icon={<AppIcon className="size-5" />} name={name}>
-                {null}
-              </ChoiceRow>
-            </li>
-          );
-        })}
-      </ul>
-      {state === "failed" ? (
-        <p role="alert" className="mt-2 text-xs text-destructive-foreground">
-          <T>That didn't start.</T>
-        </p>
-      ) : null}
+        )}
+      </p>
     </SetupScreen>
   );
 }
 
-/** Asks for learning to start, or start over once more apps are connected, and says whether it did. */
+/** Asks for learning to start, or start over on retry, and says whether it did. */
 function useGetToKnow(environmentId: EnvironmentId | null) {
   const getToKnow = useAtomCommand(serverEnvironment.contextGetToKnow, {
     label: "get to know the user",
     ...QUIET,
   });
-  return async () => {
+  return async (retry = false) => {
     if (environmentId === null) return false;
-    const asked = await getToKnow({ environmentId, input: { retry: true } });
+    const asked = await getToKnow({ environmentId, input: retry ? { retry: true } : {} });
     return (
       asked._tag === "Success" && asked.value.startedAt !== null && asked.value.failed !== true
     );
@@ -946,19 +911,18 @@ function useMoveMainChat(mainChat: ScopedThreadRef) {
     label: "switch the main chat's provider",
     ...QUIET,
   });
+  const saveModels = useSaveContextModels();
   return async (target: ServerProvider) => {
-    const modelSelection = coordinatorModelSelection(target);
+    const modelSelection = presetModelSelection(target, CONTEXT_COORDINATOR_MODELS);
     if (modelSelection === null) return false;
     const { environmentId, threadId } = mainChat;
     const result = await setModelSelection({ environmentId, input: { threadId, modelSelection } });
     if (result._tag !== "Success") return false;
-    // A model picked in the input would win over this one.
-    const store = useComposerDraftStore.getState();
-    const draft = store.draftsByThreadKey[scopedThreadKey(mainChat)];
-    const pick = draft?.activeProvider
-      ? draft.modelSelectionByProvider[draft.activeProvider]
-      : undefined;
-    if (pick !== undefined) store.releaseModelSelection(mainChat, pick);
+    // A saved choice would move the chat back.
+    if (readEnvironmentSettings(environmentId).coordinatorModelSelection !== null) {
+      return saveModels(environmentId, { coordinatorModelSelection: modelSelection });
+    }
+    releaseMainChatPick(environmentId);
     return true;
   };
 }
@@ -983,6 +947,7 @@ export function ContextSetup({
   const current = useMainChatProvider(mainChat);
   const options = setupProviders(providers ?? [], policy, current);
   const running = mainChatOption(options, current);
+  const connector = appsProvider(options, running);
   const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
   const [progress, setProgress] = useSetupProgress(environmentId);
   const { at, detour, picked = null } = progress;
@@ -991,15 +956,18 @@ export function ContextSetup({
   const cloud = window.desktopBridge?.contextCloud;
   const [refused, setRefused] = useState(false);
   const moveMainChat = useMoveMainChat(mainChat);
+  const getToKnow = useGetToKnow(environmentId);
   // Known only once connected, which can be after the saved providers show. A move fails before that.
   const canMove = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const moveDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const check = useConnectorCheck(environmentId);
+  const check = useConnectorCheck(environmentId, connector?.provider.instanceId ?? null);
 
   const result = check.data;
+  const anyConnected = result !== null && connectedApps(result).length > 0;
+  const learningAttempted = hasLearningAttempt(runs);
   const staleKey =
-    result !== null && running !== undefined && isStale(result, running)
-      ? `${running.provider.instanceId}:${running.provider.auth.email ?? ""}`
+    result !== null && connector !== undefined && isStale(result, connector)
+      ? `${connector.provider.instanceId}:${connector.provider.auth.email ?? ""}`
       : null;
   const recheckedRef = useRef<string | null>(null);
   const recheckStale = useEffectEvent(check.recheck);
@@ -1010,6 +978,29 @@ export function ContextSetup({
     recheckedRef.current = staleKey;
     recheckStale();
   }, [staleKey, isPending]);
+
+  const clearLearningPending = useEffectEvent(() =>
+    setProgress(({ learningPending: _, ...now }) => now),
+  );
+  const startLearning = useEffectEvent(async () => {
+    if (await getToKnow()) clearLearningPending();
+  });
+  const startingLearningRef = useRef(false);
+  const learningPending = progress.learningPending === true;
+  const shouldStartLearning =
+    learningPending && !learningAttempted && signIn === "ready" && picked === null && canMove;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts learning once the user leaves the apps step and a provider is signed in, which can happen later in the browser or Settings
+  useEffect(() => {
+    if (learningAttempted && learningPending) {
+      clearLearningPending();
+      return;
+    }
+    if (!shouldStartLearning || startingLearningRef.current) return;
+    startingLearningRef.current = true;
+    void startLearning().finally(() => {
+      startingLearningRef.current = false;
+    });
+  }, [shouldStartLearning, learningAttempted, learningPending]);
 
   // Reopened only because the provider was signed out, and it no longer is.
   const signedBackIn =
@@ -1048,6 +1039,18 @@ export function ContextSetup({
   const steps = detour ?? STEP_IDS;
   const go = (offset: 1 | -1) => () => {
     setRefused(false);
+    if (offset === 1 && step === "apps") {
+      if (detour !== undefined && anyConnected && signIn === "ready") {
+        void getToKnow(true);
+      }
+      setProgress((now) => {
+        const moved = moveFrom(now, step, offset);
+        return learningAttempted || now.detour !== undefined
+          ? moved
+          : { ...moved, learningPending: true };
+      });
+      return;
+    }
     setProgress((now) => moveFrom(now, step, offset));
   };
   const { Screen } = SETUP_STEPS[STEP_IDS.indexOf(step)]!;
@@ -1186,11 +1189,11 @@ export function useContextSetupNote(
   );
   const policy = useManagedPolicy(environmentId);
   const current = useMainChatProvider(mainChat);
-  const signIn =
-    providers === null
-      ? "checking"
-      : mainChatSignIn(setupProviders(providers, policy, current), current);
-  const result = useConnectorCheck(environmentId).data;
+  const options = setupProviders(providers ?? [], policy, current);
+  const running = mainChatOption(options, current);
+  const connector = appsProvider(options, running);
+  const signIn = providers === null ? "checking" : mainChatSignIn(options, current);
+  const result = useConnectorCheck(environmentId, connector?.provider.instanceId ?? null).data;
   const [progress, setProgress] = useSetupProgress(environmentId);
   const getToKnow = useGetToKnow(environmentId);
   const [retried, setRetried] = useState(0);
@@ -1212,8 +1215,8 @@ export function useContextSetupNote(
           setProgress((now) => ({
             ...now,
             at: "sign_in",
-            // A chat already in use only needs the sign-in, not the rest of setup.
-            ...(runs.length > 0 ? { detour: ["sign_in"] } : {}),
+            // A chat already in use or waiting to learn only needs the sign-in, not the rest of setup.
+            ...(runs.length > 0 || now.learningPending ? { detour: ["sign_in"] } : {}),
           }))
         }
       >
@@ -1234,7 +1237,7 @@ export function useContextSetupNote(
         action={gt`Try again`}
         onAction={() => {
           setRetried(attempt);
-          void getToKnow().then((started) => {
+          void getToKnow(true).then((started) => {
             if (!started) setRetried(0);
           });
         }}
@@ -1249,7 +1252,7 @@ export function useContextSetupNote(
   return (
     <SetupNote
       action={gt`Connect`}
-      onAction={() => setProgress((now) => ({ ...now, at: "apps", detour: ["apps", "learn"] }))}
+      onAction={() => setProgress((now) => ({ ...now, at: "apps", detour: ["apps"] }))}
       hideLabel={gt`Hide this reminder`}
       onHide={() => setProgress((now) => ({ ...now, reminderHidden: true }))}
     >

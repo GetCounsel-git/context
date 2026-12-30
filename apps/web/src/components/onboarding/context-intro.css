@@ -1,0 +1,118 @@
+/*
+ * The timelines of the drawings on setup's explaining pages (ContextIntro.tsx). Each plays once,
+ * under five seconds. Without motion the parts are simply where they end up.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  [data-intro] {
+    animation: context-intro-in 300ms ease-out backwards;
+  }
+  [data-intro="mark"],
+  [data-intro="morning"],
+  [data-intro="scheduled"] {
+    animation: context-intro-ping 600ms ease-out;
+  }
+
+  /* How I work: asked, handed over, worked on, brought back, answered. */
+  [data-intro="ask"] {
+    animation-delay: 500ms;
+  }
+  [data-intro="mark"] {
+    animation-delay: 1000ms;
+  }
+  [data-intro="hand-over"] {
+    animation: context-intro-draw 450ms ease-in-out 1200ms backwards;
+  }
+  [data-intro="worker"] {
+    animation-delay: 1600ms;
+  }
+  [data-intro="working"] {
+    animation: context-intro-work 1400ms linear 1700ms;
+  }
+  [data-intro="worked"] {
+    animation-delay: 3100ms;
+  }
+  [data-intro="bring-back"] {
+    animation: context-intro-travel 500ms ease-in-out 3200ms;
+  }
+  [data-intro="answer"] {
+    animation-delay: 3700ms;
+  }
+
+  /* I don't wait to be asked: time passes, and lights each moment on its way. */
+  [data-intro="time"] {
+    animation: context-intro-pass 3000ms linear 300ms backwards;
+  }
+  [data-intro="morning"] {
+    animation-delay: 400ms;
+  }
+  [data-intro="morning-message"] {
+    animation-delay: 700ms;
+  }
+  [data-intro="scheduled"] {
+    animation-delay: 1900ms;
+  }
+  [data-intro="scheduled-message"] {
+    animation-delay: 2200ms;
+  }
+}
+
+/* Only seen while they move. */
+[data-intro="mark"],
+[data-intro="morning"],
+[data-intro="scheduled"],
+[data-intro="working"],
+[data-intro="bring-back"] {
+  opacity: 0;
+}
+[data-intro="bring-back"] {
+  offset-path: path("M37 133C18 133 26 80 7 80");
+}
+
+@keyframes context-intro-in {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+  }
+}
+@keyframes context-intro-ping {
+  from {
+    opacity: 0.6;
+    scale: 0.7;
+  }
+  to {
+    opacity: 0;
+    scale: 1.45;
+  }
+}
+@keyframes context-intro-draw {
+  from {
+    /* Past its end, or the round cap shows before the line does. */
+    stroke-dashoffset: 1.1;
+  }
+}
+@keyframes context-intro-work {
+  10%,
+  90% {
+    opacity: 1;
+  }
+  to {
+    rotate: 720deg;
+  }
+}
+@keyframes context-intro-travel {
+  from {
+    offset-distance: 0%;
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  to {
+    offset-distance: 100%;
+  }
+}
+@keyframes context-intro-pass {
+  from {
+    translate: -100% 0;
+  }
+}

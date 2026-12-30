@@ -800,6 +800,31 @@ jobs:
           node scripts/merge-update-manifests.ts --platform mac "$primary" "$secondary" "$primary"
           rm -f "$secondary"
 
+      - name: Stage fixed-name DMGs for stable releases
+        if: needs.desktop-macos-preflight.outputs.is_prerelease != 'true'
+        env:
+          VERSION: ${{ needs.desktop-macos-preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "::error::Missing desktop release version output from preflight." >&2
+            exit 1
+          fi
+          for arch in arm64 x64; do
+            src="release-assets/Context-${VERSION}-${arch}.dmg"
+            dst="release-assets/Context-${arch}.dmg"
+            if [ ! -f "$src" ] || [ ! -s "$src" ]; then
+              echo "::error::Expected versioned DMG '${src}' is missing or empty." >&2
+              ls -la release-assets >&2
+              exit 1
+            fi
+            if [ -e "$dst" ]; then
+              echo "::error::Fixed-name DMG '${dst}' already exists unexpectedly." >&2
+              exit 1
+            fi
+            cp -- "$src" "$dst"
+          done
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

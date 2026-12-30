@@ -8,7 +8,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 /** Fills its row up to a readable line, leaving room beside it for the hover actions. */
 const BUBBLE_MAX_WIDTH = "max-w-[min(100%-4.5rem,42rem)]";
 /** The agent bubble's fill. */
-const AGENT_FILL = "bg-foreground/[0.055] dark:bg-foreground/10";
+export const AGENT_FILL = "bg-foreground/[0.055] dark:bg-foreground/10";
 export const CHAT_BUBBLE = cn(
   "w-fit min-w-0 rounded-3xl px-3.5 py-1.5 [&_.chat-markdown]:text-sm [&_.chat-markdown]:leading-5.5",
   BUBBLE_MAX_WIDTH,
