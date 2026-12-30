@@ -2,6 +2,15 @@
 
 This repository is Context, a personal AI assistant desktop app built on [T3 Code](https://github.com/pingdotgg/t3code). Context code is AGPL-3.0-only; parts from T3 Code keep their MIT notice ([NOTICE](NOTICE)). Context rules live in [apps/server/src/context/AGENTS.md](apps/server/src/context/AGENTS.md).
 
+## This repository is public
+
+Everything pushed here can be read by anyone, for good: code, comments, names, test data, translations, screenshots, branch names, commit messages, and pull request titles, descriptions and comments. Deleting it later does not take it back. Write only what is safe for the public.
+
+- Never bring in anything from Context Systems' private repositories, whichever tool or session you know it from: code, file names, internal names, links to private pull requests or issues, or how the servers and infrastructure work.
+- Leave out internal discussion, plans, decisions, customers and real personal data. Say what the change does for the person using the app.
+- Code that calls a Context service may hold only what the app needs to run, such as an address, a field name or a public client ID. Don't explain the server behind it. Never commit a secret.
+- Before each push, read the whole diff, the commit messages and any pull request text against these rules. If you are unsure whether something is public, ask first. If something private was already pushed, tell a maintainer at once.
+
 The rest of this file is T3 Code's own guidance for the shared code, kept as written. Its user numbers, team, license and published apps describe T3 Code, not Context.
 
 ## T3 Code
