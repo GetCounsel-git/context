@@ -65,15 +65,8 @@ import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { ensureContextCoordinator } from "./context/ContextCoordinator.ts";
-import {
-  CONTEXT_MODE,
-  IS_LOCAL_CONTEXT_MODE,
-  recordBootContextSkillsDir,
-} from "./context/ContextMode.ts";
-import {
-  ContextRuntimeService,
-  seedLocalBuiltInSchedules,
-} from "./context/ContextRuntimeService.ts";
+import { CONTEXT_MODE, recordBootContextSkillsDir } from "./context/ContextMode.ts";
+import { ContextRuntimeService, syncBuiltInSchedules } from "./context/ContextRuntimeService.ts";
 import {
   STARTUP_LOCAL_MCP_WAIT_TIMEOUT_MS,
   waitForConfiguredLocalMcpProxies,
@@ -707,16 +700,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     });
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     if (CONTEXT_MODE) {
-      if (IS_LOCAL_CONTEXT_MODE) {
-        const contextRuntime = yield* Effect.serviceOption(ContextRuntimeService);
-        if (Option.isSome(contextRuntime)) {
-          yield* runStartupPhase(
-            "context.local.bootstrap",
-            contextRuntime.value.bootstrapLocalWorkspace.pipe(
-              Effect.andThen(recordBootContextSkillsDir().pipe(Effect.ignore)),
-            ),
-          );
-        }
+      const contextRuntime = yield* Effect.serviceOption(ContextRuntimeService);
+      if (Option.isSome(contextRuntime)) {
+        yield* runStartupPhase(
+          "context.runtime.bootstrap",
+          contextRuntime.value.bootstrapWorkspace.pipe(
+            Effect.andThen(recordBootContextSkillsDir().pipe(Effect.ignore)),
+          ),
+        );
       }
       yield* runStartupPhase(
         "context.coordinator.bootstrap",
@@ -729,19 +720,30 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       );
-      if (IS_LOCAL_CONTEXT_MODE) {
+      if (Option.isSome(contextRuntime)) {
+        const threads = yield* ThreadManagement.ThreadManagementService;
         yield* runStartupPhase(
-          "context.local.schedules.seed",
-          seedLocalBuiltInSchedules().pipe(
-            Effect.provideService(SecureRandom.SecureRandom, random),
+          "context.memory.sync",
+          contextRuntime.value.syncCoordinatorMemory(threads).pipe(
             Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to seed built-in local Context schedules", {
+              Effect.logWarning("Failed to sync Context Coordinator shared memory on startup", {
                 cause: Cause.pretty(cause),
               }),
             ),
           ),
         );
       }
+      yield* runStartupPhase(
+        "context.schedules.sync",
+        syncBuiltInSchedules().pipe(
+          Effect.provideService(SecureRandom.SecureRandom, random),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to sync built-in Context schedules", {
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        ),
+      );
     }
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.

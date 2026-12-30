@@ -76,11 +76,13 @@ import * as McpToolExposure from "./McpToolExposure.ts";
 import { MEMORY_CONSOLIDATION_TASK_ID } from "@t3tools/context-runtime";
 import {
   CONTEXT_ALWAYS_LOAD_TOOLS,
+  CONTEXT_MEMORY_TOOLS,
   CONTEXT_MODE,
   IS_LOCAL_CONTEXT_MODE,
   contextHidesTool,
   linkedEnvironmentsDenial,
 } from "../context/ContextMode.ts";
+import { ContextRuntimeService } from "../context/ContextRuntimeService.ts";
 import * as ContextEmailDrafts from "../context/ContextEmailDrafts.ts";
 import * as ContextCalendarUpdates from "../context/ContextCalendarUpdateTools.ts";
 import * as ContextChatMessages from "../context/ContextChatMessageTools.ts";
@@ -2037,9 +2039,22 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
           );
         }
-        if (contextHidesTool(name, true, invocation.thread.threadId)) {
-          return Effect.fail(new McpSchema.InvalidParams({ message: `Unknown tool '${name}'.` }));
-        }
+        const threadId = invocation.thread.threadId;
+        const runtimeOption = Context.getOrUndefined(fiber.context, ContextRuntimeService);
+        const checkVisibility = CONTEXT_MEMORY_TOOLS.has(name)
+          ? (runtimeOption !== undefined
+              ? runtimeOption.isMemoryOwnedByT3
+              : Effect.succeed(IS_LOCAL_CONTEXT_MODE)
+            ).pipe(
+              Effect.flatMap((memoryOwnedByT3) =>
+                contextHidesTool(name, true, threadId, { memoryOwnedByT3 })
+                  ? Effect.fail(new McpSchema.InvalidParams({ message: `Unknown tool '${name}'.` }))
+                  : Effect.void,
+              ),
+            )
+          : contextHidesTool(name, true, threadId)
+            ? Effect.fail(new McpSchema.InvalidParams({ message: `Unknown tool '${name}'.` }))
+            : Effect.void;
         const rawArgs = record?.arguments;
         if (
           rawArgs !== undefined &&
@@ -2064,53 +2079,60 @@ const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* (
             },
             getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
           });
-        return server
-          .callTool({
-            name,
-            arguments: withoutUndeclaredToolSummary(
-              (rawArgs as Record<string, unknown> | undefined) ?? {},
-              server.tools.find((candidate) => candidate.tool.name === name)?.tool.inputSchema,
-            ),
-          })
-          .pipe(
-            Effect.provideService(McpSchema.McpServerClient, client),
-            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-            Effect.catch(
-              (
-                error,
-              ): Effect.Effect<
-                McpSchema.CallToolResult,
-                McpSchema.InternalError | McpSchema.InvalidParams
-              > => {
-                if (isMcpInvalidParams(error)) {
-                  const entry = server.tools.find(
-                    (candidate) =>
-                      candidate.tool.name === name &&
-                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload),
-                  );
-                  if (entry !== undefined) {
-                    return Effect.succeed(
-                      new McpSchema.CallToolResult({
-                        isError: true,
-                        content: [
-                          {
-                            type: "text",
-                            text: `${error.message}\nExpected inputSchema: ${encodeJsonText(entry.tool.inputSchema)}`,
-                          },
-                        ],
-                      }),
+        return checkVisibility.pipe(
+          Effect.andThen(
+            server
+              .callTool({
+                name,
+                arguments: withoutUndeclaredToolSummary(
+                  (rawArgs as Record<string, unknown> | undefined) ?? {},
+                  server.tools.find((candidate) => candidate.tool.name === name)?.tool.inputSchema,
+                ),
+              })
+              .pipe(
+                Effect.provideService(McpSchema.McpServerClient, client),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+                Effect.catch(
+                  (
+                    error,
+                  ): Effect.Effect<
+                    McpSchema.CallToolResult,
+                    McpSchema.InternalError | McpSchema.InvalidParams
+                  > => {
+                    if (isMcpInvalidParams(error)) {
+                      const entry = server.tools.find(
+                        (candidate) =>
+                          candidate.tool.name === name &&
+                          isToolRegistrationEnabled(
+                            candidate.annotations,
+                            client.initializePayload,
+                          ),
+                      );
+                      if (entry !== undefined) {
+                        return Effect.succeed(
+                          new McpSchema.CallToolResult({
+                            isError: true,
+                            content: [
+                              {
+                                type: "text",
+                                text: `${error.message}\nExpected inputSchema: ${encodeJsonText(entry.tool.inputSchema)}`,
+                              },
+                            ],
+                          }),
+                        );
+                      }
+                      return Effect.fail(error);
+                    }
+                    return Effect.fail(
+                      isMcpInternalError(error)
+                        ? error
+                        : new McpSchema.InternalError({ message: error.message }),
                     );
-                  }
-                  return Effect.fail(error);
-                }
-                return Effect.fail(
-                  isMcpInternalError(error)
-                    ? error
-                    : new McpSchema.InternalError({ message: error.message }),
-                );
-              },
-            ),
-          );
+                  },
+                ),
+              ),
+          ),
+        );
       }),
   });
 });
@@ -2124,6 +2146,7 @@ const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
     const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
+    const contextRuntime = yield* Effect.serviceOption(ContextRuntimeService);
     const isMemoryConsolidationRun = (threadId: ThreadId) =>
       Option.isNone(threads)
         ? Effect.succeed(false)
@@ -2144,10 +2167,16 @@ const layerDeferredListing = McpServer.visibility(
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
       const thread = Option.getOrUndefined(scope)?.thread;
+      const memoryOwnedByT3 =
+        (method === "tools/list" || method === "tools/call") && CONTEXT_MEMORY_TOOLS.has(target)
+          ? Option.isSome(contextRuntime)
+            ? yield* contextRuntime.value.isMemoryOwnedByT3
+            : IS_LOCAL_CONTEXT_MODE
+          : undefined;
       // Context Mode gates calls too, so a hidden tool cannot be reached by a guessed name.
       if (
         (method === "tools/list" || method === "tools/call") &&
-        contextHidesTool(target, thread !== undefined, thread?.threadId)
+        contextHidesTool(target, thread !== undefined, thread?.threadId, { memoryOwnedByT3 })
       ) {
         return false;
       }

@@ -411,6 +411,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** Re-reads settings.json from disk, refreshing the cache and emitting updates. */
+    readonly reloadFromDisk?: Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly updateSettings: (
       patch: ServerSettingsPatch,
       guard?: (current: ServerSettings) => boolean,
@@ -2016,6 +2019,7 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    reloadFromDisk: revalidateAndEmit.pipe(Effect.andThen(getMaterializedSettings)),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

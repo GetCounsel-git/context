@@ -63,6 +63,7 @@ export class McpToolExposure extends Context.Service<
       options?: {
         readonly mode?: McpToolExposureMode | undefined;
         readonly threadId?: string | undefined;
+        readonly memoryOwnedByT3?: boolean | undefined;
       },
     ) => Effect.Effect<ToolSearchResult>;
     readonly isListed: (
@@ -140,7 +141,9 @@ export const make = (
           (tool) =>
             tool.name !== TOOL_SEARCH &&
             tool.name !== TOOL_CALL &&
-            !contextHidesTool(tool.name, true, options?.threadId) &&
+            !contextHidesTool(tool.name, true, options?.threadId, {
+              memoryOwnedByT3: options?.memoryOwnedByT3,
+            }) &&
             (tool.isEnabled === undefined || tool.isEnabled()),
         )
         .map((tool) => ({

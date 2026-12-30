@@ -2,7 +2,7 @@
  * Built-in in-process `context_messaging` MCP HTTP endpoint (`/mcp/context-messaging`).
  * Authenticated exclusively by the Coordinator's `McpSessionRegistry` bearer token.
  */
-import { DesktopMessagingError, MemoryStoreError, type MemoryTier } from "@t3tools/context-runtime";
+import { DesktopMessagingError } from "@t3tools/context-runtime";
 import * as FileSystem from "effect/FileSystem";
 import {
   attachmentFileExtension,
@@ -52,7 +52,6 @@ class ContextMessagingCallError extends Schema.TaggedError<ContextMessagingCallE
 
 const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const isDesktopMessagingError = Schema.is(DesktopMessagingError);
-const isMemoryStoreError = Schema.is(MemoryStoreError);
 
 export const CONTEXT_MESSAGING_MCP_PATH = "/mcp/context-messaging";
 const MCP_PROTOCOL_VERSION = "2025-06-18";
@@ -113,60 +112,6 @@ const REACT_TOOL = {
   _meta: { "anthropic/alwaysLoad": true },
 } as const;
 
-const MEMORY_TOOL = {
-  name: "memory",
-  description:
-    "Read, search, save, update, or forget shared durable memory (USER.md, MEMORY.md, log/YYYY-MM.md) used across Context, workers, and schedules.",
-  inputSchema: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        enum: ["write", "forget", "read", "search"],
-        description:
-          "write: save or replace a durable fact; forget: permanently remove and tombstone a fact; read: load memory or delta with since_version; search: keyword search across all tiers and logs.",
-      },
-      tier: {
-        type: "string",
-        enum: ["user", "memory", "log"],
-        description:
-          "Required for action=write: 'user' for enduring personal preferences/constraints (USER.md), 'memory' for durable work context/decisions (MEMORY.md), 'log' for dated time-bound notes (log/YYYY-MM.md).",
-      },
-      fact: {
-        type: "string",
-        description:
-          "Required for action=write (concise durable fact with explicit calendar dates) and action=forget (exact prior fact text or factId to remove and tombstone).",
-      },
-      replaces: {
-        type: "string",
-        description: "Optional for action=write: exact prior fact text or factId being superseded.",
-      },
-      source: {
-        type: "string",
-        enum: ["user_dm"],
-        description: "Required for action=write: must be 'user_dm'.",
-      },
-      since_version: {
-        type: "integer",
-        minimum: 0,
-        description:
-          "Optional for action=read: return compact <memory_update> delta since version.",
-      },
-      include_logs: {
-        type: "boolean",
-        description: "Optional for action=read: include monthly log entries (default true).",
-      },
-      query: {
-        type: "string",
-        description: "Required for action=search.",
-      },
-    },
-    required: ["action"],
-    additionalProperties: false,
-  },
-  _meta: { "anthropic/alwaysLoad": true },
-} as const;
-
 interface JsonRpcRequest {
   readonly jsonrpc?: unknown;
   readonly id?: unknown;
@@ -199,93 +144,6 @@ const stripToolSummary = (args: Record<string, unknown>): Record<string, unknown
   const { toolSummary: _ignored, ...rest } = args;
   return rest;
 };
-
-async function runMemoryCoordinatorTool(
-  runtime: ContextRuntimeService["Service"],
-  rawArgs: Record<string, unknown>,
-): Promise<unknown> {
-  const args = stripToolSummary(rawArgs);
-  const action = args.action;
-  const store = runtime.memoryStore;
-  if (action === "read") {
-    const sinceRaw = args.since_version;
-    let sinceVersion: number | null = null;
-    if (sinceRaw !== undefined) {
-      if (typeof sinceRaw !== "number" || !Number.isInteger(sinceRaw) || sinceRaw < 0) {
-        throw new MemoryStoreError({ message: "since_version must be a non-negative integer." });
-      }
-      sinceVersion = sinceRaw;
-    }
-    const includeLogs = args.include_logs !== false;
-    const synced = store.syncForPrompt({
-      sinceVersion,
-      mode: sinceVersion === null ? "snapshot" : "delta",
-      includeLogs,
-    });
-    if (synced.mode === "none") {
-      return {
-        version: synced.version,
-        mode: "none",
-        memory:
-          sinceVersion !== null
-            ? `Memory unchanged (v${synced.version}).`
-            : "No shared memory recorded yet.",
-      };
-    }
-    return {
-      version: synced.version,
-      mode: synced.mode,
-      memory: synced.block,
-    };
-  }
-  if (action === "search") {
-    if (typeof args.query !== "string" || !args.query.trim()) {
-      throw new MemoryStoreError({ message: "query is required when action=search." });
-    }
-    const found = store.search(args.query);
-    return {
-      version: found.version,
-      total_matches: found.totalMatches,
-      matches: found.matches.map((f) => ({
-        id: f.id,
-        tier: f.tier,
-        date: f.createdOn,
-        origin: f.origin,
-        fact: f.content,
-        file: f.file,
-      })),
-    };
-  }
-  if (action === "forget") {
-    if (typeof args.fact !== "string" || !args.fact.trim()) {
-      throw new MemoryStoreError({ message: "fact is required when action=forget." });
-    }
-    return await store.forgetUserFact(args.fact);
-  }
-  if (action === "write") {
-    if (args.source !== "user_dm") {
-      throw new MemoryStoreError({
-        message: "source must be 'user_dm' (only direct user messages may write to shared memory).",
-      });
-    }
-    if (args.tier !== "user" && args.tier !== "memory" && args.tier !== "log") {
-      throw new MemoryStoreError({
-        message: "tier must be 'user', 'memory', or 'log' when action=write.",
-      });
-    }
-    if (typeof args.fact !== "string" || !args.fact.trim()) {
-      throw new MemoryStoreError({ message: "fact is required when action=write." });
-    }
-    return await store.writeUserFact({
-      tier: args.tier as MemoryTier,
-      fact: args.fact,
-      replaces: typeof args.replaces === "string" ? args.replaces : undefined,
-    });
-  }
-  throw new MemoryStoreError({
-    message: "action must be one of 'write', 'forget', 'read', or 'search'.",
-  });
-}
 
 const makePostHandler = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
@@ -360,12 +218,9 @@ const makePostHandler = Effect.gen(function* () {
       });
     }
 
-    const memoryOwned = yield* runtime.isMemoryOwnedByT3;
     if (method === "tools/list") {
       return jsonRpcResult(id, {
-        tools: memoryOwned
-          ? [SEND_MESSAGE_TOOL, REACT_TOOL, MEMORY_TOOL]
-          : [SEND_MESSAGE_TOOL, REACT_TOOL],
+        tools: [SEND_MESSAGE_TOOL, REACT_TOOL],
       });
     }
 
@@ -461,23 +316,6 @@ const makePostHandler = Effect.gen(function* () {
             }),
         }).pipe(
           Effect.map((reacted) => toolTextResult(reacted)),
-          Effect.catch((error) => Effect.succeed(toolTextResult({ error: error.message }, true))),
-        );
-        return jsonRpcResult(id, result);
-      }
-
-      if (toolName === "memory" && memoryOwned) {
-        const result = yield* Effect.tryPromise({
-          try: () => runMemoryCoordinatorTool(runtime, rawArgs),
-          catch: (error) =>
-            new ContextMessagingCallError({
-              message:
-                isMemoryStoreError(error) || error instanceof Error
-                  ? error.message
-                  : "Memory operation failed.",
-            }),
-        }).pipe(
-          Effect.map((payload) => toolTextResult(payload)),
           Effect.catch((error) => Effect.succeed(toolTextResult({ error: error.message }, true))),
         );
         return jsonRpcResult(id, result);

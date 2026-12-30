@@ -3,6 +3,8 @@ import * as NodePath from "node:path";
 import {
   DESKTOP_REF_PREFIX,
   MEMORY_CONSOLIDATION_FOLDER_SLUG,
+  ensureMemoryLinkInFolder,
+  memoryDirForWorkspacesRoot,
   syncAgentsInstructionsMirror,
 } from "@t3tools/context-runtime";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
@@ -128,7 +130,8 @@ export const isContextBuiltInScheduleTask = (
 ): boolean =>
   isContextWatchdogManagedTask(task, persistedManagedIds) ||
   (task.id !== undefined &&
-    CONTEXT_BUILTIN_TASK_ID_PREFIXES.some((prefix) => task.id!.startsWith(prefix)));
+    CONTEXT_BUILTIN_TASK_ID_PREFIXES.some((prefix) => task.id!.startsWith(prefix))) ||
+  (task.prompt !== undefined && hasExactScoutScheduleEnvHeader(task.prompt));
 
 /** User-manager slice holding all Context workers/subagents and their child commands. */
 export const CONTEXT_WORKERS_SLICE = "context-workers.slice";
@@ -385,13 +388,22 @@ export const CONTEXT_ALWAYS_LOAD_TOOLS: ReadonlySet<string> = new Set([
   "t3_thread_wait",
   "connect_provider",
   "forward_user_message",
-  ...(IS_LOCAL_CONTEXT_MODE ? ["memory_read"] : []),
+  "memory",
+  "memory_read",
+]);
+
+/** Built-in memory tools gated dynamically on `resolveContextMemoryOwner(settings) === "t3"`. */
+export const CONTEXT_MEMORY_TOOLS: ReadonlySet<string> = new Set([
+  "memory",
+  "memory_read",
+  "memory_consolidate",
 ]);
 
 /** Tools visible and callable only from the Coordinator thread (never workers or schedules). */
 const CONTEXT_COORDINATOR_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "connect_provider",
   "forward_user_message",
+  "memory",
 ]);
 
 /** Schedule writes, built-in consolidation and connector checks belong to workers/schedules, not the Coordinator. */
@@ -558,7 +570,8 @@ export const CONTEXT_WORKER_ARTIFACT_TOOLS: ReadonlySet<string> = new Set(
 /** Every T3 tool a non-Coordinator thread (worker, schedule, or direct T3 thread) may access. */
 const CONTEXT_WORKER_TOOLS: ReadonlySet<string> = new Set([
   ...[...CONTEXT_ALWAYS_LOAD_TOOLS].filter((tool) => !CONTEXT_COORDINATOR_ONLY_TOOLS.has(tool)),
-  ...(IS_LOCAL_CONTEXT_MODE ? ["memory_consolidate", "connectors_find"] : []),
+  "memory_consolidate",
+  ...(IS_LOCAL_CONTEXT_MODE ? ["connectors_find"] : []),
   ...CONTEXT_WORKER_ARTIFACT_TOOLS,
   ...CONTEXT_WORKER_CODING_TOOLS,
 ]);
@@ -567,10 +580,21 @@ const CONTEXT_WORKER_TOOLS: ReadonlySet<string> = new Set([
  * In Context Mode denied tools are hidden from every caller (including outside OAuth clients),
  * and each thread role sees and calls only its allowlist.
  */
-export const contextHidesTool = (tool: string, fromThread: boolean, threadId?: string): boolean => {
+export const contextHidesTool = (
+  tool: string,
+  fromThread: boolean,
+  threadId?: string,
+  options?: { readonly memoryOwnedByT3?: boolean | undefined },
+): boolean => {
   if (!CONTEXT_MODE) return false;
   if (CONTEXT_DENIED_TOOLS.has(tool)) return true;
   if (CONTEXT_GITHUB_TOOLS.has(tool) && !isContextGitHubAuthenticated()) {
+    return true;
+  }
+  if (
+    CONTEXT_MEMORY_TOOLS.has(tool) &&
+    (options?.memoryOwnedByT3 ?? IS_LOCAL_CONTEXT_MODE) === false
+  ) {
     return true;
   }
   if (!fromThread) return false;
@@ -615,6 +639,7 @@ the user yourself.
  */
 const WORKER_SECTION_PATTERN =
   /<!-- context:worker -->\r?\n[\s\S]*?<!-- \/context:worker -->(?:\r?\n)?/;
+const HOST_SECTION_PATTERN = /<!-- context:host -->\r?\n[\s\S]*?<!-- \/context:host -->(?:\r?\n)?/;
 
 const workerInstructions = `<!-- context:worker -->
 # Context worker
@@ -631,7 +656,11 @@ your brief says not to spawn subagents, but do not simply pass your whole task o
 const extractWorkerSection = (content: string): string => {
   const match = WORKER_SECTION_PATTERN.exec(content);
   if (!match) return workerInstructions;
-  return match[0].endsWith("\n") ? match[0] : `${match[0]}\n`;
+  const workerPart = match[0].endsWith("\n") ? match[0] : `${match[0]}\n`;
+  const hostMatch = HOST_SECTION_PATTERN.exec(content);
+  if (!hostMatch) return workerPart;
+  const hostPart = hostMatch[0].endsWith("\n") ? hostMatch[0] : `${hostMatch[0]}\n`;
+  return `${workerPart}\n${hostPart}`;
 };
 
 /** Skips a path that already exists, even as a dangling link or one a concurrent run just made. */
@@ -661,15 +690,14 @@ const ensureAgentFolder = Effect.fn("ContextMode.ensureAgentFolder")(function* (
       fileSystem.writeFileString(claudeMd, yield* instructions, { flag: "wx" }),
     );
   }
-  if (IS_LOCAL_CONTEXT_MODE) {
-    yield* Effect.try({
-      try: () => syncAgentsInstructionsMirror(folder),
-      catch: () => undefined,
-    }).pipe(Effect.ignore);
-  } else {
-    const agentsMd = NodePath.join(folder, "AGENTS.md");
-    yield* ignoreAlreadyExists(fileSystem.symlink("CLAUDE.md", agentsMd));
-  }
+  yield* Effect.try({
+    try: () => {
+      syncAgentsInstructionsMirror(folder);
+      const memoryDir = memoryDirForWorkspacesRoot(contextWorkspacesRoot());
+      ensureMemoryLinkInFolder(folder, memoryDir);
+    },
+    catch: () => undefined,
+  }).pipe(Effect.ignore);
 });
 
 /** The shared worker folder (`<root>/worker`): made before a worker session opens there. */

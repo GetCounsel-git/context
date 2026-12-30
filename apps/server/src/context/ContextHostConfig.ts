@@ -125,7 +125,14 @@ export const BASE_CONTEXT_CLAUDE_DISALLOWED_TOOLS: ReadonlyArray<string> = [
   "ScheduleWakeup",
 ];
 
-export type ContextMemoryOwner = "t3" | "external";
+export type ContextKernelOwner = "t3" | "external";
+export type ContextMemoryOwner = ContextKernelOwner;
+
+export interface ContextKernelOwnership {
+  readonly memoryOwner: ContextKernelOwner;
+  readonly workspaceOwner: ContextKernelOwner;
+  readonly builtInSchedulesOwner: ContextKernelOwner;
+}
 
 export function resolveFallbackProviderInstanceId(
   settings?: ServerSettings,
@@ -171,12 +178,36 @@ export function resolveManagedLocalProxyServers(settings?: ServerSettings): Read
   return new Set();
 }
 
-export function resolveContextMemoryOwner(settings?: ServerSettings): ContextMemoryOwner {
+export function resolveContextMemoryOwner(settings?: ServerSettings): ContextKernelOwner {
   const configured = settings?.contextHost?.memoryOwner;
   if (configured === "t3" || configured === "external") {
     return configured;
   }
   return IS_LOCAL_CONTEXT_MODE ? "t3" : "external";
+}
+
+export function resolveContextWorkspaceOwner(settings?: ServerSettings): ContextKernelOwner {
+  const configured = settings?.contextHost?.workspaceOwner;
+  if (configured === "t3" || configured === "external") {
+    return configured;
+  }
+  return IS_LOCAL_CONTEXT_MODE ? "t3" : "external";
+}
+
+export function resolveContextBuiltInSchedulesOwner(settings?: ServerSettings): ContextKernelOwner {
+  const configured = settings?.contextHost?.builtInSchedulesOwner;
+  if (configured === "t3" || configured === "external") {
+    return configured;
+  }
+  return IS_LOCAL_CONTEXT_MODE ? "t3" : "external";
+}
+
+export function resolveContextKernelOwnership(settings?: ServerSettings): ContextKernelOwnership {
+  return {
+    memoryOwner: resolveContextMemoryOwner(settings),
+    workspaceOwner: resolveContextWorkspaceOwner(settings),
+    builtInSchedulesOwner: resolveContextBuiltInSchedulesOwner(settings),
+  };
 }
 
 const HOSTED_LEGACY_SLACK_MENTION_RE =
