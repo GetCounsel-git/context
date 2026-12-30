@@ -151,3 +151,23 @@ export function chatStoredText(
   }
   return out;
 }
+
+/**
+ * Where `@Name` stands in the text as shown, in order: the runs the card highlights. Matched as
+ * `chatStoredText` does, so a highlight is a real mention and one typed over stops being one.
+ */
+export function chatMentionRanges(
+  text: string,
+  mentions: ReadonlyArray<{ readonly name: string }>,
+): Array<{ readonly start: number; readonly end: number }> {
+  const names = mentions.map((m) => m.name).filter((name) => name.trim() !== "");
+  if (names.length === 0) return [];
+  const any = names
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegExp)
+    .join("|");
+  return [...text.matchAll(new RegExp(`(?<![\\w<])@(?:${any})(?![\\w])`, "gu"))].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}

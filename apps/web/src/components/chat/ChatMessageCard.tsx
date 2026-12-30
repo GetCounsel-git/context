@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts/chatMessage";
 import {
   chatDisplayText,
+  chatMentionRanges,
   chatOffersBroadcast,
   chatOutsideReaders,
   chatPlatformName,
@@ -19,9 +20,9 @@ import {
   chatTargetDetail,
   chatTargetName,
 } from "@t3tools/shared/chatMessage";
-import { CheckIcon, GlobeIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, GlobeIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useGT } from "gt-react";
-import { use, useEffect, useRef, useState, type FocusEvent } from "react";
+import { use, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { DraftAttachments } from "./DraftAttachments";
@@ -39,6 +40,15 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRadioItemIndicator,
+  MenuTrigger,
+} from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { isWorkerChatMessageRow } from "./mainChatChatMessages.logic";
@@ -79,6 +89,73 @@ function PersonChip({ person }: { person: ChatMessagePerson }) {
         />
       ) : null}
     </span>
+  );
+}
+
+// The text and the field over it must break lines alike.
+const MESSAGE_TEXT = "col-start-1 row-start-1 min-w-0 text-sm whitespace-pre-wrap wrap-anywhere";
+
+/**
+ * The message, edited in place, with each mention highlighted where it stands, as on iOS. A field
+ * can't style part of its text, so the words are drawn under it and its own are clear.
+ */
+function MessageField({
+  text,
+  mentions,
+  readOnly,
+  onChange,
+}: {
+  text: string;
+  mentions: ReadonlyArray<ChatMessagePerson>;
+  readOnly: boolean;
+  onChange: (text: string) => void;
+}) {
+  const gt = useGT();
+  const ranges = chatMentionRanges(text, mentions);
+  const drawn: ReactNode[] = [];
+  let from = 0;
+  for (const { start, end } of ranges) {
+    drawn.push(
+      text.slice(from, start),
+      <span key={start} data-mention className="rounded-sm bg-foreground/15 box-decoration-clone">
+        {text.slice(start, end)}
+      </span>,
+    );
+    from = end;
+  }
+  drawn.push(text.slice(from));
+  return (
+    <div className="grid px-3.5 pb-2.5">
+      <div aria-hidden className={cn(MESSAGE_TEXT, "pointer-events-none text-foreground")}>
+        {drawn}
+        {/* Holds the height of an empty message or a last empty line. */}
+        {"\u200b"}
+      </div>
+      <textarea
+        aria-label={gt`Message`}
+        placeholder={gt`Write your message`}
+        className={cn(
+          MESSAGE_TEXT,
+          "h-full resize-none overflow-hidden bg-transparent text-transparent caret-foreground outline-none selection:bg-foreground/20 placeholder:text-muted-foreground/50 read-only:cursor-default",
+        )}
+        rows={1}
+        value={text}
+        readOnly={readOnly}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          // A mention goes whole: it is selected first, and the key then deletes the selection.
+          const field = event.currentTarget;
+          if (readOnly || field.selectionStart !== field.selectionEnd) return;
+          const at = field.selectionStart;
+          const touched = ranges.find(({ start, end }) =>
+            event.key === "Backspace"
+              ? at > start && at <= end
+              : event.key === "Delete" && at >= start && at < end,
+          );
+          if (touched) field.setSelectionRange(touched.start, touched.end);
+        }}
+      />
+    </div>
   );
 }
 
@@ -271,6 +348,9 @@ export function HeldChatMessageCard({
     message !== null &&
     ((message.kind === "group_dm" && people.length > 0) ||
       (message.kind === "dm" && people.some((person) => person.external)));
+  // Saving what was typed leaves the choice open; anything else in progress closes it.
+  const fixed =
+    !open || message?.locked === true || hold !== null || (busy !== null && busy !== "saving");
   const holdLabel = gt`Sending in ${Math.ceil(holdLeftMs / 1000)}s`;
   const files = message?.files ?? [];
   const empty = (shown?.text.trim() ?? "") === "" && files.length === 0;
@@ -291,12 +371,18 @@ export function HeldChatMessageCard({
         <span className="min-w-0 truncate text-sm font-medium text-foreground">
           {target === null ? "" : chatTargetName(target)}
         </span>
-        {message?.destination.isExternal ? (
-          <GlobeIcon
-            className="size-3.5 shrink-0 text-warning"
-            strokeWidth={2.5}
-            aria-label={gt`External channel`}
-          />
+        {outside.length > 0 ? (
+          <SharedTooltipTrigger
+            label={gt`People outside your firm will see this.`}
+            render={<span className="flex shrink-0" />}
+          >
+            <GlobeIcon
+              className="size-3.5 text-warning"
+              strokeWidth={2.5}
+              role="img"
+              aria-label={gt`People outside your firm will see this.`}
+            />
+          </SharedTooltipTrigger>
         ) : null}
         <div className="ms-auto flex shrink-0 items-center gap-2 text-xs text-foreground/40">
           {busy === "saving" ? (
@@ -377,16 +463,62 @@ export function HeldChatMessageCard({
       </header>
 
       {/* The kind only when it says something: a plain post to a channel is the default. */}
-      <p className="px-3.5 pb-1 text-xs text-foreground/40 empty:hidden">
-        {[
-          target === null || (target.kind === "channel" && !target.destination.isPrivate)
-            ? null
-            : chatTargetDetail(target),
-          message?.workspace ?? null,
-        ]
-          .filter((part) => part !== null && part !== "")
-          .join(" · ")}
-      </p>
+      <div className="flex items-center px-3.5 pb-1 text-xs text-foreground/40 empty:hidden">
+        {target !== null && message !== null && chatOffersBroadcast(message) && !fixed ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  className="flex cursor-pointer items-center gap-0.5 rounded-sm outline-none hover:text-foreground focus-visible:text-foreground data-popup-open:text-foreground"
+                />
+              }
+            >
+              {chatTargetDetail(target)}
+              <ChevronDownIcon className="size-3" aria-hidden />
+            </MenuTrigger>
+            <MenuPopup align="start">
+              <MenuRadioGroup
+                value={target.fields.broadcast}
+                onValueChange={(broadcast: boolean) => edit({ broadcast })}
+              >
+                <MenuRadioItem value={false} closeOnClick>
+                  <span className="flex items-center gap-3">
+                    <span className="flex-1">{gt`Reply in thread only`}</span>
+                    <MenuRadioItemIndicator />
+                  </span>
+                </MenuRadioItem>
+                {/* Slack won't post a reply with files to the channel too. */}
+                <MenuRadioItem
+                  value={true}
+                  closeOnClick
+                  disabled={files.length > 0 && !target.fields.broadcast}
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex flex-1 flex-col">
+                      {gt`Also post to the channel`}
+                      {files.length > 0 ? (
+                        <span className="text-xs text-muted-foreground">
+                          {gt`Remove the files first`}
+                        </span>
+                      ) : null}
+                    </span>
+                    <MenuRadioItemIndicator />
+                  </span>
+                </MenuRadioItem>
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+        ) : target === null ||
+          (target.kind === "channel" && !target.destination.isPrivate) ? null : (
+          chatTargetDetail(target)
+        )}
+        {message?.workspace ? (
+          <span className="not-first:before:px-1 not-first:before:content-['·']">
+            {message.workspace}
+          </span>
+        ) : null}
+      </div>
 
       {loading || shown === null || message === null ? (
         loading ? (
@@ -396,7 +528,7 @@ export function HeldChatMessageCard({
           </div>
         ) : null
       ) : (
-        <div className="flex flex-col gap-1.5 pb-2.5">
+        <div className="flex flex-col gap-1.5">
           {message.kind === "thread_reply" && message.destination.threadExcerpt ? (
             <p className="mx-3.5 line-clamp-2 border-s-2 border-foreground/15 ps-2 text-xs text-foreground/50">
               {message.destination.threadExcerpt}
@@ -409,13 +541,11 @@ export function HeldChatMessageCard({
               ))}
             </div>
           ) : null}
-          <textarea
-            aria-label={gt`Message`}
-            placeholder={gt`Write your message`}
-            className="field-sizing-content mx-3.5 max-h-80 min-h-10 resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/50 read-only:cursor-default"
-            value={shown.text}
+          <MessageField
+            text={shown.text}
+            mentions={mentions}
             readOnly={readOnly}
-            onChange={(event) => edit({ text: event.target.value })}
+            onChange={(text) => edit({ text })}
           />
           <DraftAttachments
             files={files}
@@ -433,38 +563,10 @@ export function HeldChatMessageCard({
                   }
             }
           />
-          {mentions.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 px-3.5">
-              <span className="text-2xs text-foreground/40">{gt`Mentions`}</span>
-              {mentions.map((person) => (
-                <PersonChip key={person.id || person.name} person={person} />
-              ))}
-            </div>
-          ) : null}
-          {chatOffersBroadcast(message) && (open || shown.broadcast) ? (
-            <label
-              className={cn(
-                "mx-3.5 flex w-fit items-center gap-2 text-xs text-foreground/60",
-                readOnly ? "cursor-default" : "cursor-pointer hover:text-foreground",
-              )}
-            >
-              <input
-                type="checkbox"
-                className="size-3.5 accent-foreground"
-                checked={shown.broadcast}
-                disabled={readOnly}
-                onChange={(event) => edit({ broadcast: event.target.checked })}
-              />
-              {gt`Also post to the channel`}
-            </label>
-          ) : null}
         </div>
       )}
 
       <footer className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 pb-2.5 text-2xs text-foreground/40 empty:hidden">
-        {open && outside.length > 0 && error === null && status !== "failed" ? (
-          <span>{gt`People outside your firm will see this.`}</span>
-        ) : null}
         {status === "sent" && message?.permalink ? (
           <a
             href={message.permalink}
