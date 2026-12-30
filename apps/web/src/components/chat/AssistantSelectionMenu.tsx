@@ -34,7 +34,7 @@ export function AssistantSelectionMenu({
       data-assistant-selection-menu=""
       tabIndex={-1}
       aria-label={gt`Selection actions`}
-      className={`${className} z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg`}
+      className={`${className} z-50 flex flex-wrap gap-0.5 rounded-3xl border border-foreground/8 bg-popover p-0.75 text-popover-foreground shadow-composer dark:shadow-composer-dark`}
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -48,7 +48,7 @@ export function AssistantSelectionMenu({
         <Button
           ref={citeButtonRef}
           type="button"
-          size="sm"
+          size="sm-pill"
           variant="ghost"
           disabled={tooLong}
           data-assistant-cite-action={hiddenThread ? undefined : tooLong ? "disabled" : "enabled"}
@@ -64,7 +64,7 @@ export function AssistantSelectionMenu({
       {onAskInSideChat ? (
         <Button
           type="button"
-          size="sm"
+          size="sm-pill"
           variant="ghost"
           disabled={tooLong}
           onClick={onAskInSideChat}
@@ -74,7 +74,7 @@ export function AssistantSelectionMenu({
         </Button>
       ) : null}
       {onRead ? (
-        <Button type="button" size="sm" variant="ghost" onClick={onRead}>
+        <Button type="button" size="sm-pill" variant="ghost" onClick={onRead}>
           <Volume2Icon aria-hidden="true" />
           {gt`Read from here`}
         </Button>
