@@ -64,8 +64,6 @@ export interface SettingsSearchItem {
   readonly searchTerms?: ReadonlyArray<string | Msg>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
-  /** Context's desktop app has no such setting. */
-  readonly webOnly?: true;
   readonly macOnly?: boolean;
   readonly nonMacOnly?: boolean;
   readonly windowsOnly?: boolean;
@@ -196,10 +194,12 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 /**
  * Settings pages the Context desktop app leaves out of the sidebar, search and routing. The web
  * build keeps them. Desktop updates still arrive through the update toast, and Appearance values
- * already saved (theme, fonts, contrast) keep applying.
+ * already saved (theme, fonts, contrast) and custom keybindings keep applying.
  */
 export const CONTEXT_DESKTOP_HIDDEN_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
+  "/settings/diffs",
+  "/settings/keybindings",
   "/settings/maintenance",
   "/settings/labs",
   "/settings/about",
@@ -230,6 +230,22 @@ export const CONTEXT_DESKTOP_UNLISTED_SETTINGS_PATHS: ReadonlySet<string> = new 
   "/settings/projects",
   "/settings/source-control",
   "/settings/worktrees",
+  // Its setup comes back here when macOS restarts the app to grant a permission.
+  "/settings/snap-shot",
+  "/settings/secrets",
+  // Setting up dictation opens it to choose a speech model.
+  "/settings/voice",
+]);
+
+/** The settings on the pages the Context desktop app does list; search finds only these. */
+const CONTEXT_DESKTOP_SETTINGS: ReadonlySet<string> = new Set([
+  "where-context-runs",
+  "context-account",
+  "clear-local-data",
+  "main-assistant-model",
+  "worker-model",
+  "email-signature",
+  "thread-replies-in-main-chat",
 ]);
 
 /** Whether this settings page stays out of the sidebar and search in this build. */
@@ -575,6 +591,13 @@ const SETTINGS_ROWS = [
     title: msg("Shared panel width"),
     to: "/settings/appearance",
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
+  },
+  {
+    id: "where-context-runs",
+    title: msg("Where Context runs"),
+    to: "/settings/general",
+    desktopOnly: true,
+    searchTerms: [msg("local cloud mode switch this computer sign in account")],
   },
   {
     id: "project-grouping",
@@ -1064,7 +1087,6 @@ const SETTINGS_ROWS = [
   },
   {
     id: "follow-up-behavior",
-    webOnly: true,
     title: msg("Follow-up behavior"),
     to: "/settings/chat",
     searchTerms: [
@@ -1085,6 +1107,29 @@ const SETTINGS_ROWS = [
     to: "/settings/chat",
     desktopOnly: true,
     searchTerms: [msg("default model provider reasoning effort background tasks")],
+  },
+  {
+    id: "context-account",
+    title: msg("Account"),
+    to: "/settings/general",
+    // Only there while signed in, so a search still leads to where signing in starts.
+    targetId: "where-context-runs",
+    desktopOnly: true,
+    searchTerms: [msg("sign out log out email")],
+  },
+  {
+    id: "clear-local-data",
+    title: msg("Clear local data"),
+    to: "/settings/general",
+    desktopOnly: true,
+    searchTerms: [msg("delete reset erase chats memory start over")],
+  },
+  {
+    id: "email-signature",
+    title: msg("Email signature"),
+    to: "/settings/chat",
+    desktopOnly: true,
+    searchTerms: [msg("sign off footer drafts sent via")],
   },
   {
     id: "thread-replies-in-main-chat",
@@ -2287,8 +2332,7 @@ export function settingsForThisPlatform(
   return items.filter(
     (item) =>
       (isElectron || item.desktopOnly !== true) &&
-      (!isElectron || item.webOnly !== true) &&
-      !isSettingsPathUnlisted(item.to) &&
+      (!isElectron || CONTEXT_DESKTOP_SETTINGS.has(item.id)) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.nonMacOnly || !isMacPlatform(platform)) &&

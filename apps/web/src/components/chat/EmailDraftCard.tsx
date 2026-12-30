@@ -4,11 +4,7 @@
  * message on one soft card. Edits save when the cursor leaves; Send saves first, then asks.
  */
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  EmailDraftActionInput,
-  EmailDraftActionResult,
-  EmailDraftAttachment,
-} from "@t3tools/contracts/emailDraft";
+import type { EmailDraftActionResult } from "@t3tools/contracts/emailDraft";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -30,6 +26,7 @@ import {
 } from "@t3tools/shared/emailDraftTool";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import { DraftAttachments } from "./DraftAttachments";
 import { AGENT_CARD } from "./TimelineRowParts";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentQuery } from "~/state/query";
@@ -40,6 +37,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
+import { type CardSource, useRefreshOnFocus } from "./contextCloudDrafts";
 import { isWorkerDraftRow } from "./mainChatDrafts.logic";
 
 type Row = Extract<TimelineRow, { kind: "email-draft" }>;
@@ -155,37 +153,6 @@ function MessageBodyEditor({
         onChange={(event) => onChange(event.target.value)}
       />
     </div>
-  );
-}
-
-const formatSize = (bytes: number) =>
-  bytes >= 1024 * 1024
-    ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-    : bytes >= 1024
-      ? `${Math.round(bytes / 1024)} KB`
-      : `${bytes} B`;
-
-/** The draft's files, one quiet chip each: name and size. */
-function AttachmentList({ attachments }: { attachments: ReadonlyArray<EmailDraftAttachment> }) {
-  const gt = useGT();
-  return (
-    <ul aria-label={gt`Attachments`} className="flex flex-wrap gap-1.5 px-3.5 pb-2.5">
-      {attachments.map((attachment, index) => (
-        <li
-          // Two files may share a name; their order is fixed for the draft.
-          // oxlint-disable-next-line react/no-array-index-key -- a draft's attachments never reorder
-          key={`${index}-${attachment.filename}`}
-          className="flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-border/60 bg-foreground/[0.04] px-2 py-1 text-xs"
-        >
-          <span className="min-w-0 truncate text-foreground">{attachment.filename}</span>
-          {attachment.size > 0 ? (
-            <span className="shrink-0 text-muted-foreground tabular-nums">
-              {formatSize(attachment.size)}
-            </span>
-          ) : null}
-        </li>
-      ))}
-    </ul>
   );
 }
 
@@ -350,6 +317,7 @@ function CountTag({ text }: { text: string }) {
   );
 }
 
+/** A draft in a mailbox this Mac reaches. */
 export function EmailDraftCard({
   environmentId,
   provider,
@@ -358,13 +326,76 @@ export function EmailDraftCard({
   href,
 }: DraftTarget & { initialFields: Fields | null; href?: string | undefined }) {
   const gt = useGT();
+  // Saving a draft with attachments makes it again in the mailbox under a new id; follow it.
+  const [currentId, setCurrentId] = useState(draftId);
+  const target = { provider, account: "", draftId: currentId } as const;
+  const settingsSignature = useEnvironmentSettings(environmentId, resolveEmailSignature);
   const run = useAtomCommand(serverEnvironment.contextEmailDraft, {
     label: "email draft",
     reportFailure: false,
     reportDefect: false,
   });
-  const [acted, setDraft] = useState<Draft | null>(null);
-  const [busy, setBusy] = useState<"saving" | "sending" | "deleting" | null>(null);
+  const lookup = useDraftLookup({ environmentId, provider, draftId: currentId });
+  return (
+    <HeldEmailCard
+      provider={provider}
+      initialFields={initialFields}
+      href={href}
+      bodySignature={settingsSignature}
+      source={{
+        data: lookup.data,
+        error: lookup.error,
+        refresh: lookup.refresh,
+        run: async (input) => {
+          const result = await run({ environmentId, input: { ...target, ...input } });
+          if (result._tag !== "Success") {
+            return { ok: false, error: gt`Could not reach Context. Try again.` };
+          }
+          if (result.value.ok) setCurrentId(result.value.draft.draftId);
+          return result.value;
+        },
+      }}
+    />
+  );
+}
+
+export type EmailCardAction =
+  | { readonly action: "send" | "delete" }
+  | { readonly action: "update"; readonly fields: Fields };
+export type EmailCardResult =
+  | {
+      readonly ok: true;
+      readonly draft: {
+        readonly status: Draft["status"] | "sending";
+        readonly snapshot: Fields | null;
+      };
+    }
+  | { readonly ok: false; readonly error: string };
+
+export function HeldEmailCard({
+  provider,
+  source: lookup,
+  initialFields = null,
+  href,
+  bodySignature = null,
+  signature = null,
+  problem = null,
+}: {
+  /** Null when all that is known is that it is in their mailbox. */
+  provider: "gmail" | "outlook" | null;
+  source: CardSource<EmailCardAction, EmailCardResult>;
+  initialFields?: Fields | null;
+  href?: string | undefined;
+  /** The signature a body may end with, to set apart. */
+  bodySignature?: string | null;
+  /** A signature kept apart from the body, shown under it. */
+  signature?: string | null;
+  /** Why the last send didn't happen. */
+  problem?: string | null;
+}) {
+  const gt = useGT();
+  const [acted, setDraft] = useState<Extract<EmailCardResult, { ok: true }>["draft"] | null>(null);
+  const [busy, setBusy] = useState<"saving" | "sending" | "deleting" | "files" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [edits, setEdits] = useState<Fields | null>(null);
   const [recipientsOpen, setRecipientsOpen] = useState(false);
@@ -374,23 +405,11 @@ export function EmailDraftCard({
     focus: null,
   });
   const saving = useRef<Promise<boolean> | null>(null);
-  // Saving a draft with attachments makes it again in the mailbox under a new id; follow it.
-  const [currentId, setCurrentId] = useState(draftId);
-  const follow = (next: Draft) => {
-    setDraft(next);
-    if (next.draftId !== currentId) setCurrentId(next.draftId);
+  const follow = (next: NonNullable<typeof acted>) => {
+    if (!lookup.live) setDraft(next);
   };
+  const call = lookup.run;
 
-  const target = { provider, account: "", draftId: currentId } as const;
-  const call = async (input: EmailDraftActionInput) => {
-    const result = await run({ environmentId, input });
-    if (result._tag !== "Success") {
-      return { ok: false, error: gt`Could not reach Context. Try again.` } as const;
-    }
-    return result.value;
-  };
-
-  const lookup = useDraftLookup({ environmentId, provider, draftId: currentId });
   const notTracked = lookup.data?.ok === false;
   const looked = lookup.data?.ok === true ? lookup.data.draft : null;
   const draft = acted ?? looked;
@@ -404,7 +423,6 @@ export function EmailDraftCard({
     (provider === "outlook" || attachments.some((attachment) => !attachment.cached));
   const readOnly = status !== "pending" || notTracked || busy === "sending" || attachmentsLocked;
   const shown = edits ?? fields;
-  const settingsSignature = useEnvironmentSettings(environmentId, resolveEmailSignature);
   const showsCc = opened.cc || shown.cc.length > 0;
   const showsBcc = opened.bcc || shown.bcc.length > 0;
   const edit = (patch: Partial<Fields>) => setEdits({ ...shown, ...patch });
@@ -415,7 +433,7 @@ export function EmailDraftCard({
     const pending = edits;
     setBusy("saving");
     setError(null);
-    saving.current = call({ action: "update", ...target, fields: pending }).then((result) => {
+    saving.current = call({ action: "update", fields: pending }).then((result) => {
       saving.current = null;
       setBusy(null);
       if (!result.ok) {
@@ -424,12 +442,26 @@ export function EmailDraftCard({
       }
       follow(result.draft);
       // The same draft may show in the thread and the main chat; both read this lookup.
-      lookup.refresh();
+      if (!lookup.live) lookup.refresh();
       // Typing that went on while it saved stays as an edit.
       setEdits((now) => (now === pending ? null : now));
       return true;
     });
     return saving.current;
+  };
+
+  // What is typed is saved first, so the file goes on the draft as it is on screen.
+  const changeFiles = async (step: () => Promise<string | null>) => {
+    if (!(await save())) return;
+    setBusy("files");
+    setError(null);
+    saving.current = step().then((problem) => {
+      saving.current = null;
+      setBusy(null);
+      if (problem !== null) setError(problem);
+      return problem === null;
+    });
+    await saving.current;
   };
 
   // The cursor leaving the draft altogether saves it, as the app does.
@@ -469,11 +501,11 @@ export function EmailDraftCard({
     setConfirmingDelete(false);
     setBusy("deleting");
     setError(null);
-    const result = await call({ action: "delete", ...target });
+    const result = await call({ action: "delete" });
     setBusy(null);
     if (result.ok) {
       follow(result.draft);
-      lookup.refresh();
+      if (!lookup.live) lookup.refresh();
     } else setError(result.error);
   };
 
@@ -483,14 +515,18 @@ export function EmailDraftCard({
     if (!(await save())) return;
     setBusy("sending");
     setError(null);
-    const result = await call({ action: "send", ...target });
+    const result = await call({ action: "send" });
     setBusy(null);
     if (result.ok) {
       follow(result.draft);
-      lookup.refresh();
+      if (!lookup.live) lookup.refresh();
     } else setError(result.error);
   };
 
+  useRefreshOnFocus(
+    lookup.live === true && hold === null && edits === null && busy === null,
+    lookup.refresh,
+  );
   const holdOver = hold !== null && holdLeftMs === 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the countdown running out is what sends the draft, as on iOS
   useEffect(() => {
@@ -592,7 +628,7 @@ export function EmailDraftCard({
               <Spinner size="xs" tone="muted" aria-hidden />
               {gt`Deleting`}
             </span>
-          ) : busy === "sending" ? (
+          ) : busy === "sending" || status === "sending" ? (
             // As on iOS: a quick spinner and the word, then a tick and Sent.
             <span className="flex h-6 items-center gap-1.5 px-2 text-xs font-medium text-muted-foreground">
               <Spinner size="xs" tone="muted" aria-hidden />
@@ -730,17 +766,42 @@ export function EmailDraftCard({
 
           <MessageBodyEditor
             body={shown.body}
-            signature={settingsSignature}
+            signature={bodySignature}
             readOnly={readOnly}
             dimmed={status === "discarded"}
             onChange={(body) => edit({ body })}
           />
-          {attachments.length > 0 ? <AttachmentList attachments={attachments} /> : null}
+          {signature ? (
+            <p className={cn(SIGNATURE_TEXT, "px-3.5 pb-2.5 whitespace-pre-wrap wrap-anywhere")}>
+              {signature}
+            </p>
+          ) : null}
+          <DraftAttachments
+            files={attachments.map(({ id, filename, size }) => ({ id, name: filename, size }))}
+            editing={
+              lookup.files === undefined || !(status === "pending" && !notTracked) || hold !== null
+                ? undefined
+                : {
+                    busy: busy !== null,
+                    attaching: busy === "files",
+                    confirmRemoval: gt`Remove from the draft and your mailbox?`,
+                    onAttach: (picked) =>
+                      void changeFiles(async () => (await lookup.files?.attach(picked)) ?? null),
+                    onRemove: (id) =>
+                      void changeFiles(async () => (await lookup.files?.remove(id)) ?? null),
+                  }
+            }
+          />
         </>
       )}
 
       <footer className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 pb-2.5 text-2xs text-foreground/40 empty:hidden">
         {error !== null ? <span className="text-destructive-foreground">{error}</span> : null}
+        {error === null && problem !== null ? (
+          <span className="text-destructive-foreground">
+            {gt`Couldn't send.`} {problem}
+          </span>
+        ) : null}
         {lookup.error !== null && draft === null ? (
           <>
             <span className="text-muted-foreground">{gt`Couldn't load this draft.`}</span>
@@ -772,7 +833,9 @@ export function EmailDraftCard({
         description={
           provider === "gmail"
             ? gt`It's also removed from Gmail.`
-            : gt`It's also removed from Outlook.`
+            : provider === "outlook"
+              ? gt`It's also removed from Outlook.`
+              : gt`It's also removed from your mailbox.`
         }
         confirmLabel={gt`Delete`}
         destructive

@@ -2,9 +2,8 @@ import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced"
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
+import { ContextChatSettings, ContextGeneralSettings } from "./ContextSettingsPanels";
 import { BoringSidebarRow } from "./BoringSidebarSettings";
-import { ContextModelsSettings } from "./ContextModelsSettings";
-import { EmailSignatureSettings } from "./EmailSignatureSettings";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
@@ -889,7 +888,16 @@ function AutoSettleDaysInput({
   );
 }
 
+/** The Context desktop app has its own General and Chat pages; the web build keeps these. */
 export function GeneralSettingsPanel() {
+  return isElectron ? <ContextGeneralSettings /> : <WebGeneralSettingsPanel />;
+}
+
+export function ChatSettingsPanel() {
+  return isElectron ? <ContextChatSettings /> : <WebChatSettingsPanel />;
+}
+
+function WebGeneralSettingsPanel() {
   const subsection = useSettingsSubsection();
   const gt = useGT();
   const m = useMessages();
@@ -1347,7 +1355,7 @@ export function GeneralSettingsPanel() {
   );
 }
 
-export function ChatSettingsPanel() {
+function WebChatSettingsPanel() {
   const subsection = useSettingsSubsection();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1357,103 +1365,58 @@ export function ChatSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      {isElectron ? (
-        <SettingsSection id="default-models" title={gt`Default models`}>
-          <ContextModelsSettings />
-        </SettingsSection>
-      ) : null}
-
-      {isElectron ? (
-        <SettingsSection id="email" title={gt`Email`}>
-          <EmailSignatureSettings />
-        </SettingsSection>
-      ) : null}
-
-      {isElectron ? null : (
-        <SettingsSection id="follow-ups" title={gt`Follow-ups`}>
-          <SettingsRow
-            {...setting("follow-up-behavior")}
-            description={
-              settings.sendShortcut === "mod-enter-multiline"
-                ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter for single-line prompts or ${{ modifier: modifierLabel }} + Shift + Enter for multiline prompts to do the opposite for one message.`
-                : settings.sendShortcut === "mod-enter"
-                  ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Shift + Enter to do the opposite for one message.`
-                  : gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter to do the opposite for one message.`
-            }
-            resetAction={
-              settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset follow-up behavior to default`}
-                  onClick={() =>
-                    updateSettings({
-                      followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Select
-                value={settings.followUpBehavior}
-                onValueChange={(value) => {
-                  if (value === "queue" || value === "steer") {
-                    updateSettings({ followUpBehavior: value });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-auto min-w-0"
-                  aria-label={gt`Follow-up behavior`}
-                >
-                  <SelectValue>
-                    {settings.followUpBehavior === "queue" ? gt`Queue` : gt`Steer`}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup align="end" alignItemWithTrigger={false}>
-                  <SelectItem value="queue">
-                    <T>Queue</T>
-                  </SelectItem>
-                  <SelectItem value="steer">
-                    <T>Steer</T>
-                  </SelectItem>
-                </SelectPopup>
-              </Select>
-            }
-          />
-        </SettingsSection>
-      )}
-
-      {isElectron ? (
-        <SettingsSection id="message-threads" title={gt`Threads`}>
-          <SettingsRow
-            {...setting("thread-replies-in-main-chat")}
-            description={gt`Every message in a thread appears in the main chat, in time order, with a line quoting the message it answers. When off, the main chat shows the first reply and the rest open in the side panel.`}
-            resetAction={
-              settings.threadRepliesInMainChat !==
-              DEFAULT_UNIFIED_SETTINGS.threadRepliesInMainChat ? (
-                <SettingResetButton
-                  ariaLabel={gt`Reset thread replies in the main chat to default`}
-                  onClick={() =>
-                    updateSettings({
-                      threadRepliesInMainChat: DEFAULT_UNIFIED_SETTINGS.threadRepliesInMainChat,
-                    })
-                  }
-                />
-              ) : null
-            }
-            control={
-              <Switch
-                checked={settings.threadRepliesInMainChat}
-                onCheckedChange={(checked) =>
-                  updateSettings({ threadRepliesInMainChat: Boolean(checked) })
+      <SettingsSection id="follow-ups" title={gt`Follow-ups`}>
+        <SettingsRow
+          {...setting("follow-up-behavior")}
+          description={
+            settings.sendShortcut === "mod-enter-multiline"
+              ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter for single-line prompts or ${{ modifier: modifierLabel }} + Shift + Enter for multiline prompts to do the opposite for one message.`
+              : settings.sendShortcut === "mod-enter"
+                ? gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Shift + Enter to do the opposite for one message.`
+                : gt`Queue follow-ups while the agent runs or steer the current run. Press ${{ modifier: modifierLabel }} + Enter to do the opposite for one message.`
+          }
+          resetAction={
+            settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset follow-up behavior to default`}
+                onClick={() =>
+                  updateSettings({
+                    followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
+                  })
                 }
-                aria-label={gt`Show thread replies in the main chat`}
               />
-            }
-          />
-        </SettingsSection>
-      ) : null}
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.followUpBehavior}
+              onValueChange={(value) => {
+                if (value === "queue" || value === "steer") {
+                  updateSettings({ followUpBehavior: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-auto min-w-0"
+                aria-label={gt`Follow-up behavior`}
+              >
+                <SelectValue>
+                  {settings.followUpBehavior === "queue" ? gt`Queue` : gt`Steer`}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value="queue">
+                  <T>Queue</T>
+                </SelectItem>
+                <SelectItem value="steer">
+                  <T>Steer</T>
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
+      </SettingsSection>
 
       <SettingsSection id="side-threads" title={gt`Subagents and side chats`}>
         <SettingsRow

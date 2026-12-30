@@ -44,6 +44,7 @@ export const make = FileSystem.makeNoop({
         () => Effect.succeed(false),
       ),
     ),
+  readDirectory: (path) => syncFs("readDirectory", path, () => NodeFS.readdirSync(path)),
   readFileString: (path) => syncFs("readFileString", path, () => NodeFS.readFileSync(path, "utf8")),
   makeDirectory: (path, options) =>
     syncFs("makeDirectory", path, () => {

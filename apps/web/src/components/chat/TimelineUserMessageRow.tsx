@@ -1,3 +1,4 @@
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { CONTEXT_COORDINATOR_THREAD_ID, MessageReactions, MessageThreads } from "./messageThreads";
 import { ReplyArc, ReplyLeadLine } from "./ReplyLeadLine";
 import { withoutReplyReference } from "./replyContext.logic";
@@ -237,7 +238,8 @@ function UserFileCard({
           ) : (
             <>
               {!isElectron && !pastedText && `${extension} · `}
-              {formatBytes(file.sizeBytes)}
+              {/* A file sent from another chat comes without its size. */}
+              {file.sizeBytes > 0 && formatBytes(file.sizeBytes)}
             </>
           )}
         </span>
@@ -909,15 +911,24 @@ export function FoldedMessageHeader(props: {
 }
 
 /** Its own component, so a new reactions map while the agent streams doesn't redraw the whole row. */
-function ReactionBadge({ messageId }: { messageId: string }) {
+export function ReactionBadge({ messageId, mine }: { messageId: string; mine?: boolean }) {
   const gt = useGT();
   const reactions = use(MessageReactions)?.get(messageId);
   if (!reactions) return null;
   return (
     // On the bubble's corner, as in a messaging app, so a reaction never moves the chat.
-    <span className="absolute -start-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full bg-background px-0.75 text-2xs leading-none">
+    <span
+      className={cn(
+        "absolute -top-1.5 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full bg-background px-0.75 text-2xs leading-none",
+        mine ? "-end-1.5" : "-start-1.5",
+      )}
+    >
       {[...reactions].map((emoji) => (
-        <span key={emoji} role="img" aria-label={gt`Agent reaction ${{ emoji }}`}>
+        <span
+          key={emoji}
+          role="img"
+          aria-label={mine ? gt`Your reaction ${{ emoji }}` : gt`Agent reaction ${{ emoji }}`}
+        >
           {emoji}
         </span>
       ))}
@@ -1221,7 +1232,9 @@ function UserTimelineRow({
   const threads = use(MessageThreads);
   const repliedBelow = threads?.joined.has(row.message.id) === true;
   const { threadRef, onReplyToResponse } = ctx;
-  const itemId = row.projectedItem?.sourceItemId;
+  const itemId =
+    row.projectedItem?.sourceItemId ??
+    (row.message.cloud ? TurnItemId.make(row.message.id) : undefined);
   // Threads that show in the main chat are answered from its own input, which quotes the message.
   const answer = !threads?.inline
     ? inlineThread?.open

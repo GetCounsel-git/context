@@ -12,18 +12,23 @@ import type {
 } from "@t3tools/contracts/chatMessage";
 import {
   chatDisplayText,
+  chatTagNames,
   chatOffersBroadcast,
   chatOutsideReaders,
   chatPlatformName,
   chatStoredText,
+  type ChatTag,
   chatTargetDetail,
   chatTargetName,
 } from "@t3tools/shared/chatMessage";
-import { CheckIcon, GlobeIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, GlobeIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useGT } from "gt-react";
 import { use, useEffect, useRef, useState, type FocusEvent } from "react";
 
 import { cn } from "~/lib/utils";
+import { ChatMessageField, type TagSearch } from "./ChatMessageField";
+import { DraftAttachments } from "./DraftAttachments";
+import { type CardSource, useRefreshOnFocus } from "./contextCloudDrafts";
 import { AGENT_CARD } from "./TimelineRowParts";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useEnvironmentQuery } from "~/state/query";
@@ -37,6 +42,15 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuRadioItemIndicator,
+  MenuTrigger,
+} from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
 import { isWorkerChatMessageRow } from "./mainChatChatMessages.logic";
@@ -80,6 +94,7 @@ function PersonChip({ person }: { person: ChatMessagePerson }) {
   );
 }
 
+/** A message this Mac holds. */
 export function ChatMessageCard({
   environmentId,
   messageId,
@@ -99,22 +114,46 @@ export function ChatMessageCard({
       input: { action: "get", id: messageId },
     }),
   );
+  return (
+    <HeldChatMessageCard
+      messageId={messageId}
+      source={{
+        data: lookup.data,
+        error: lookup.error,
+        refresh: lookup.refresh,
+        run: async (input) => {
+          const result = await run({ environmentId, input });
+          return result._tag === "Success"
+            ? result.value
+            : { ok: false, error: gt`Could not reach Context. Try again.` };
+        },
+      }}
+    />
+  );
+}
+
+export function HeldChatMessageCard({
+  messageId,
+  source: lookup,
+  search,
+}: {
+  messageId: string;
+  source: CardSource<ChatMessageActionInput, ChatMessageActionResult>;
+  /** Finds what an `@` or `#` could mean, where the card can ask. */
+  search?: TagSearch;
+}) {
+  const gt = useGT();
   const [acted, setActed] = useState<Message | null>(null);
-  const [busy, setBusy] = useState<"saving" | "sending" | "discarding" | null>(null);
+  const [busy, setBusy] = useState<"saving" | "sending" | "discarding" | "files" | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Edits hold the text as shown (`@Name`); they go back to Slack's `<@ID>` when saved.
   const [edits, setEdits] = useState<ChatMessageFields | null>(null);
   const saving = useRef<Promise<boolean> | null>(null);
 
-  const call = async (input: ChatMessageActionInput) => {
-    const result = await run({ environmentId, input });
-    if (result._tag !== "Success") {
-      return { ok: false, error: gt`Could not reach Context. Try again.` } as const;
-    }
-    return result.value;
-  };
+  const call = lookup.run;
   const settle = (result: ChatMessageActionResult) => {
     if (result.ok) {
+      if (lookup.live) return true;
       setActed(result.message);
       // The same message may show in the thread and the main chat; both read this lookup.
       lookup.refresh();
@@ -130,15 +169,20 @@ export function ChatMessageCard({
   const loading = message === null && !notHeld && lookup.error === null;
   const status = message?.status ?? "pending";
   const open = status === "pending" || status === "failed";
-  const readOnly = !open || busy !== null;
-  const mentions = message?.mentions ?? [];
+  const readOnly = !open || busy !== null || message?.locked === true;
+  // Picked here from the suggestions; the message itself lists them once it is saved.
+  const [picked, setPicked] = useState<ReadonlyArray<ChatTag>>([]);
+  const tags = chatTagNames(picked, [
+    ...(message?.mentions ?? []),
+    ...(message?.channels ?? []).map((channel) => ({ ...channel, sign: "#" as const })),
+  ]);
   const stored = message?.fields ?? null;
   const shown: ChatMessageFields | null =
-    edits ?? (stored === null ? null : { ...stored, text: chatDisplayText(stored.text, mentions) });
+    edits ?? (stored === null ? null : { ...stored, text: chatDisplayText(stored.text, tags) });
   const toStored = (fields: ChatMessageFields): ChatMessageFields =>
     message === null
       ? fields
-      : { ...fields, text: chatStoredText(message.platform, fields.text, mentions) };
+      : { ...fields, text: chatStoredText(message.platform, fields.text, tags) };
   const edit = (patch: Partial<ChatMessageFields>) => {
     if (shown !== null) setEdits({ ...shown, ...patch });
   };
@@ -160,6 +204,19 @@ export function ChatMessageCard({
       },
     );
     return saving.current;
+  };
+  // What is typed is saved first, so the file goes on the draft as it is on screen.
+  const changeFiles = async (step: () => Promise<string | null>) => {
+    if (!(await save())) return;
+    setBusy("files");
+    setError(null);
+    saving.current = step().then((problem) => {
+      saving.current = null;
+      setBusy(null);
+      if (problem !== null) setError(problem);
+      return problem === null;
+    });
+    await saving.current;
   };
   const saveOnLeave = (event: FocusEvent<HTMLElement>) => {
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
@@ -196,6 +253,10 @@ export function ChatMessageCard({
     settle(await call({ action: "send", id: messageId }));
     setBusy(null);
   };
+  useRefreshOnFocus(
+    lookup.live === true && hold === null && edits === null && busy === null,
+    lookup.refresh,
+  );
   const holdOver = hold !== null && holdLeftMs === 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the countdown running out is what sends the message, as on iOS
   useEffect(() => {
@@ -230,8 +291,12 @@ export function ChatMessageCard({
     message !== null &&
     ((message.kind === "group_dm" && people.length > 0) ||
       (message.kind === "dm" && people.some((person) => person.external)));
+  // Saving what was typed leaves the choice open; anything else in progress closes it.
+  const fixed =
+    !open || message?.locked === true || hold !== null || (busy !== null && busy !== "saving");
   const holdLabel = gt`Sending in ${Math.ceil(holdLeftMs / 1000)}s`;
-  const empty = (shown?.text.trim() ?? "") === "";
+  const files = message?.files ?? [];
+  const empty = (shown?.text.trim() ?? "") === "" && files.length === 0;
 
   return (
     <section
@@ -249,12 +314,18 @@ export function ChatMessageCard({
         <span className="min-w-0 truncate text-sm font-medium text-foreground">
           {target === null ? "" : chatTargetName(target)}
         </span>
-        {message?.destination.isExternal ? (
-          <GlobeIcon
-            className="size-3.5 shrink-0 text-warning"
-            strokeWidth={2.5}
-            aria-label={gt`External channel`}
-          />
+        {outside.length > 0 ? (
+          <SharedTooltipTrigger
+            label={gt`People outside your firm will see this.`}
+            render={<span className="flex shrink-0" />}
+          >
+            <GlobeIcon
+              className="size-3.5 text-warning"
+              strokeWidth={2.5}
+              role="img"
+              aria-label={gt`People outside your firm will see this.`}
+            />
+          </SharedTooltipTrigger>
         ) : null}
         <div className="ms-auto flex shrink-0 items-center gap-2 text-xs text-foreground/40">
           {busy === "saving" ? (
@@ -335,16 +406,62 @@ export function ChatMessageCard({
       </header>
 
       {/* The kind only when it says something: a plain post to a channel is the default. */}
-      <p className="px-3.5 pb-1 text-xs text-foreground/40 empty:hidden">
-        {[
-          target === null || (target.kind === "channel" && !target.destination.isPrivate)
-            ? null
-            : chatTargetDetail(target),
-          message?.workspace ?? null,
-        ]
-          .filter((part) => part !== null && part !== "")
-          .join(" · ")}
-      </p>
+      <div className="flex items-center px-3.5 pb-1 text-xs text-foreground/40 empty:hidden">
+        {target !== null && message !== null && chatOffersBroadcast(message) && !fixed ? (
+          <Menu>
+            <MenuTrigger
+              render={
+                <button
+                  type="button"
+                  className="flex cursor-pointer items-center gap-0.5 rounded-sm outline-none hover:text-foreground focus-visible:text-foreground data-popup-open:text-foreground"
+                />
+              }
+            >
+              {chatTargetDetail(target)}
+              <ChevronDownIcon className="size-3" aria-hidden />
+            </MenuTrigger>
+            <MenuPopup align="start">
+              <MenuRadioGroup
+                value={target.fields.broadcast}
+                onValueChange={(broadcast: boolean) => edit({ broadcast })}
+              >
+                <MenuRadioItem value={false} closeOnClick>
+                  <span className="flex items-center gap-3">
+                    <span className="flex-1">{gt`Reply in thread only`}</span>
+                    <MenuRadioItemIndicator />
+                  </span>
+                </MenuRadioItem>
+                {/* Slack won't post a reply with files to the channel too. */}
+                <MenuRadioItem
+                  value={true}
+                  closeOnClick
+                  disabled={files.length > 0 && !target.fields.broadcast}
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="flex flex-1 flex-col">
+                      {gt`Also post to the channel`}
+                      {files.length > 0 ? (
+                        <span className="text-xs text-muted-foreground">
+                          {gt`Remove the files first`}
+                        </span>
+                      ) : null}
+                    </span>
+                    <MenuRadioItemIndicator />
+                  </span>
+                </MenuRadioItem>
+              </MenuRadioGroup>
+            </MenuPopup>
+          </Menu>
+        ) : target === null ||
+          (target.kind === "channel" && !target.destination.isPrivate) ? null : (
+          chatTargetDetail(target)
+        )}
+        {message?.workspace ? (
+          <span className="not-first:before:px-1 not-first:before:content-['·']">
+            {message.workspace}
+          </span>
+        ) : null}
+      </div>
 
       {loading || shown === null || message === null ? (
         loading ? (
@@ -354,7 +471,7 @@ export function ChatMessageCard({
           </div>
         ) : null
       ) : (
-        <div className="flex flex-col gap-1.5 pb-2.5">
+        <div className="flex flex-col gap-1.5">
           {message.kind === "thread_reply" && message.destination.threadExcerpt ? (
             <p className="mx-3.5 line-clamp-2 border-s-2 border-foreground/15 ps-2 text-xs text-foreground/50">
               {message.destination.threadExcerpt}
@@ -367,46 +484,40 @@ export function ChatMessageCard({
               ))}
             </div>
           ) : null}
-          <textarea
-            aria-label={gt`Message`}
-            placeholder={gt`Write your message`}
-            className="field-sizing-content mx-3.5 max-h-80 min-h-10 resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/50 read-only:cursor-default"
-            value={shown.text}
+          <ChatMessageField
+            text={shown.text}
+            tags={tags}
             readOnly={readOnly}
-            onChange={(event) => edit({ text: event.target.value })}
+            search={message.platform === "slack" ? search : undefined}
+            onPick={(chosen) => {
+              const tag = chatTagNames(tags, [chosen]).find(
+                ({ id, sign = "@" }) => id === chosen.id && sign === chosen.sign,
+              );
+              if (tag && !picked.includes(tag)) setPicked([...picked, tag]);
+              return tag?.name ?? chosen.name;
+            }}
+            onChange={(text) => edit({ text })}
           />
-          {mentions.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1.5 px-3.5">
-              <span className="text-2xs text-foreground/40">{gt`Mentions`}</span>
-              {mentions.map((person) => (
-                <PersonChip key={person.id || person.name} person={person} />
-              ))}
-            </div>
-          ) : null}
-          {chatOffersBroadcast(message) && (open || shown.broadcast) ? (
-            <label
-              className={cn(
-                "mx-3.5 flex w-fit items-center gap-2 text-xs text-foreground/60",
-                readOnly ? "cursor-default" : "cursor-pointer hover:text-foreground",
-              )}
-            >
-              <input
-                type="checkbox"
-                className="size-3.5 accent-foreground"
-                checked={shown.broadcast}
-                disabled={readOnly}
-                onChange={(event) => edit({ broadcast: event.target.checked })}
-              />
-              {gt`Also post to the channel`}
-            </label>
-          ) : null}
+          <DraftAttachments
+            files={files}
+            editing={
+              lookup.files === undefined || !open || hold !== null
+                ? undefined
+                : {
+                    busy: busy !== null,
+                    attaching: busy === "files",
+                    confirmRemoval: gt`Take it off the message?`,
+                    onAttach: (picked) =>
+                      void changeFiles(async () => (await lookup.files?.attach(picked)) ?? null),
+                    onRemove: (id) =>
+                      void changeFiles(async () => (await lookup.files?.remove(id)) ?? null),
+                  }
+            }
+          />
         </div>
       )}
 
       <footer className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3.5 pb-2.5 text-2xs text-foreground/40 empty:hidden">
-        {open && outside.length > 0 && error === null && status !== "failed" ? (
-          <span>{gt`People outside your firm will see this.`}</span>
-        ) : null}
         {status === "sent" && message?.permalink ? (
           <a
             href={message.permalink}

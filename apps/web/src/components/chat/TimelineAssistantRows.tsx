@@ -1,7 +1,12 @@
 import { isElectron } from "~/env";
 import { APP_BASE_NAME } from "~/branding";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
-import { MessageFileCards, MessageMedia, useMessageImages } from "./TimelineUserMessageRow";
+import {
+  MessageFileCards,
+  MessageMedia,
+  ReactionBadge,
+  useMessageImages,
+} from "./TimelineUserMessageRow";
 import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
@@ -19,7 +24,7 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
-import { MessageId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
   agentDelegateWorktrees,
@@ -36,6 +41,7 @@ import { MessageThreads } from "./messageThreads";
 import { replyToMessage } from "./replyToMessage";
 import { MessageThreadLink, unreadMenuAction, useMessageThreadStatus } from "./MessageThreadStatus";
 import { ReplyLeadLine } from "./ReplyLeadLine";
+import { CloudApprovalCard, CloudDraftCard } from "./ContextCloudCards";
 import { MessageConnectOffers } from "./ContextConnectChat";
 import { extractChatArtifacts, MessageArtifactList } from "./MessageArtifacts";
 import { draftsNotShownElsewhere } from "./mainChatDrafts.logic";
@@ -84,7 +90,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   );
   const text = liveText ?? row.message.text;
   // Artifacts (email drafts) render as their own blocks after the prose, never mid-sentence.
-  const { text: prose, artifacts } = extractChatArtifacts(text);
+  const { text: prose, artifacts } = row.message.cloud
+    ? // A cloud draft isn't in a mailbox this Mac reaches.
+      { text, artifacts: [] }
+    : extractChatArtifacts(text);
   const threads = use(MessageThreads);
   const thread = useMessageThreadStatus(row.message.id);
   // The main chat already shows a worker's drafts as their own items.
@@ -97,7 +106,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
   const menuActions = (ownerDocument: Document): MessageMenuAction[] => {
     const { threadRef, onReplyToResponse } = ctx;
     const message = row.message;
-    const itemId = row.projectedItem?.sourceItemId;
+    // A cloud message has no turn item here, so it stands for itself.
+    const itemId =
+      row.projectedItem?.sourceItemId ?? (message.cloud ? TurnItemId.make(message.id) : undefined);
     const done = !message.streaming && message.text.trim() !== "";
     const actions: MessageMenuAction[] = [];
     if (done && threadRef && onReplyToResponse && itemId)
@@ -147,9 +158,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     return actions;
   };
   const emptyResponse = !row.message.streaming && text.trim().length === 0;
+  const hasDrafts = (row.message.cloud?.drafts?.length ?? 0) > 0;
   const hasAttachments = isElectron && (row.message.attachments?.length ?? 0) > 0;
   const messageText =
-    emptyResponse && !hasAttachments && !row.suppressEmptyResponse ? gt`(empty response)` : prose;
+    emptyResponse && !hasAttachments && !hasDrafts && !row.suppressEmptyResponse
+      ? gt`(empty response)`
+      : prose;
 
   // The desktop app keeps every message's actions beside it, so each one can be answered and rows
   // stay close together.
@@ -178,7 +192,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         <ReplyLeadLine itemId={row.message.id} />
         <div className={isElectron ? "flex w-full min-w-0 items-center gap-1" : undefined}>
           <div
-            className={isElectron ? (messageText ? AGENT_BUBBLE : "hidden") : undefined}
+            className={
+              isElectron ? (messageText ? cn(AGENT_BUBBLE, "relative") : "hidden") : undefined
+            }
             data-thread-find-text="true"
             ref={readAloudHighlightRoot(readAloudId)}
             onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
@@ -242,6 +258,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 mediaSizes={row.message.mediaSizes}
               />
             </AssistantCitationSource>
+            {row.message.cloud ? <ReactionBadge messageId={row.message.id} mine /> : null}
           </div>
           {isElectron ? <BubbleSideActions>{meta}</BubbleSideActions> : null}
         </div>
@@ -252,6 +269,12 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             compact={threads !== null}
           />
         ) : null}
+        {row.message.cloud?.approval ? (
+          <CloudApprovalCard approval={row.message.cloud.approval} />
+        ) : null}
+        {row.message.cloud?.drafts?.map((draft) => (
+          <CloudDraftCard key={`${draft.from}:${draft.id}`} {...draft} />
+        ))}
         {row.message.connectApps?.length ? (
           <MessageConnectOffers
             names={row.message.connectApps}
@@ -452,6 +475,8 @@ function AssistantMessageMeta({
         />
         {!message.streaming && projectedItem ? (
           <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+        ) : message.cloud ? (
+          <AssistantReplyButton message={message} itemId={TurnItemId.make(message.id)} />
         ) : null}
         {projectedItem?.item.type === "assistant_message" ? (
           <AssistantForkButton projectedItem={projectedItem} />

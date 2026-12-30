@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type { ContextCloudRequest, ContextCloudResult } from "./contextCloud.ts";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
 
@@ -1224,6 +1225,10 @@ export interface DesktopBridge {
   pickProjectFavicon: (initialPath?: string) => Promise<string | null>;
   pickThemeFiles: () => Promise<readonly PickedThemeFile[] | null>;
   setTheme: (theme: DesktopTheme) => Promise<void>;
+  /** Signing in to a Context cloud account. macOS only, since it comes back on `counsel://`. */
+  contextCloud?: (request: ContextCloudRequest) => Promise<ContextCloudResult>;
+  /** Restarts the app without its chats, settings, sign-ins or memory. */
+  clearLocalData?: () => Promise<void>;
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;
   startFileDrag: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;
