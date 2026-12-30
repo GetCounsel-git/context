@@ -1558,6 +1558,8 @@ export const ContextHostSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   memoryOwner: Schema.optionalKey(Schema.Literals(["t3", "external"])),
+  workspaceOwner: Schema.optionalKey(Schema.Literals(["t3", "external"])),
+  builtInSchedulesOwner: Schema.optionalKey(Schema.Literals(["t3", "external"])),
 });
 export type ContextHostSettings = typeof ContextHostSettings.Type;
 

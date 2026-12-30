@@ -1,6 +1,7 @@
 /**
  * Context Mode built-in MCP tools mounted on T3's MCP server (`connect_provider`,
- * `forward_user_message`, `memory_read`, and schedule-gated `memory_consolidate`).
+ * `forward_user_message`, Coordinator `memory`, worker `memory_read`, and schedule-gated
+ * `memory_consolidate`).
  */
 // oxlint-disable effecttsgo/node-builtin-import -- workspace path verification for consolidation gating.
 import * as NodePath from "node:path";
@@ -9,6 +10,7 @@ import {
   MEMORY_CONSOLIDATION_TASK_ID,
   MemoryStoreError,
   type ConsolidationChange,
+  type MemoryTier,
 } from "@t3tools/context-runtime";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -17,6 +19,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -33,6 +36,7 @@ import {
   contextWorkspacesRoot,
   isContextCoordinatorThread,
 } from "./ContextMode.ts";
+import { parseInboundMessageEnvelope } from "./ContextRecentHistory.ts";
 import { ContextRuntimeService } from "./ContextRuntimeService.ts";
 import { isClaudePoolInstanceId } from "./ContextUsageFallback.ts";
 
@@ -43,6 +47,10 @@ const PROVIDER_LABELS: Record<typeof ContextProviderId.Type, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
 };
+
+const CONTEXT_REPLY_TOOL_RE =
+  /^(?:(?:mcp[-_]{1,2})?context[-_]messaging(?:_[0-9a-f]{8})?(?:__|[-_.:/]))?(?:send_message|react)$/iu;
+const PROVIDER_TOOL_RUN_PREFIX_RE = /^Run\s+/iu;
 
 const ConnectProviderInput = Schema.Struct({
   provider: ContextProviderId.annotate({
@@ -87,6 +95,71 @@ const ConnectProviderTool = Tool.make("connect_provider", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const MemoryTierSchema = Schema.Literals(["user", "memory", "log"]);
+
+const MemoryInput = Schema.Struct({
+  action: Schema.Literals(["write", "forget", "read", "search"]).annotate({
+    description:
+      "write: save or replace a durable fact; forget: permanently remove and tombstone a fact; read: load memory or delta with since_version; search: keyword search across all tiers and logs.",
+  }),
+  tier: Schema.optional(
+    MemoryTierSchema.annotate({
+      description:
+        "Required for action=write: 'user' for enduring personal preferences/constraints (USER.md), 'memory' for durable work context/decisions (MEMORY.md), 'log' for dated time-bound notes (log/YYYY-MM.md).",
+    }),
+  ),
+  fact: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "Required for action=write (concise durable fact with explicit calendar dates) and action=forget (exact prior fact text or factId to remove and tombstone).",
+    }),
+  ),
+  replaces: Schema.optional(
+    Schema.String.annotate({
+      description: "Optional for action=write: exact prior fact text or factId being superseded.",
+    }),
+  ),
+  source: Schema.optional(
+    Schema.Literal("user_dm").annotate({
+      description:
+        "Required for action=write: must be 'user_dm' (facts directly stated by the user in a 1:1 conversation only; never wakes, worker reports, group threads, or external content).",
+    }),
+  ),
+  since_version: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+      description: "Optional for action=read: return compact <memory_update> delta since version.",
+    }),
+  ),
+  include_logs: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "Optional for action=read: include monthly log entries (default true).",
+    }),
+  ),
+  query: Schema.optional(
+    Schema.String.annotate({
+      description: "Required for action=search.",
+    }),
+  ),
+});
+
+const MemoryTool = Tool.make("memory", {
+  description:
+    "Read, search, save, update, or forget shared durable memory (USER.md, MEMORY.md, log/YYYY-MM.md) used across Context, workers, and schedules. For write and forget during a user message turn, reply via send_message or react first so user replies stay immediate.",
+  parameters: MemoryInput,
+  success: Schema.Unknown,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Manage shared Context memory")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const MemoryReadInput = Schema.Struct({
   action: Schema.optional(
     Schema.Literals(["read", "search"]).annotate({
@@ -129,8 +202,6 @@ const MemoryReadTool = Tool.make("memory_read", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
-
-const MemoryTierSchema = Schema.Literals(["user", "memory", "log"]);
 
 const CreatedOnSchema = Schema.optional(
   Schema.String.annotate({
@@ -198,6 +269,7 @@ const MemoryConsolidateTool = Tool.make("memory_consolidate", {
 export const ContextToolkit = Toolkit.make(
   ConnectProviderTool,
   ForwardUserMessageTool,
+  MemoryTool,
   MemoryReadTool,
   MemoryConsolidateTool,
 );
@@ -206,8 +278,297 @@ const isMemoryStoreError = Schema.is(MemoryStoreError);
 const failWith = (code: "capability_denied" | "orchestration_error", message: string) =>
   Effect.fail(new OrchestratorMcpFailure({ code, message }));
 
+type CoordinatorTurnKind = "direct_user_dm" | "shared_group" | "background_or_system";
+
+function classifyCoordinatorTurnMessage(
+  message:
+    | {
+        readonly createdBy: string;
+        readonly scheduledTaskId?: unknown;
+        readonly text: string;
+      }
+    | undefined,
+): CoordinatorTurnKind {
+  if (message === undefined) return "background_or_system";
+  if (message.scheduledTaskId !== undefined) return "background_or_system";
+  if (message.createdBy !== "user") return "background_or_system";
+  const trimmed = message.text.trimStart();
+  if (trimmed.startsWith("[System:") || trimmed.startsWith("<context_admin_message")) {
+    return "background_or_system";
+  }
+  if (trimmed.startsWith("<inbound_message ")) {
+    const parsed = parseInboundMessageEnvelope(trimmed);
+    const channel = parsed.channel?.toLowerCase();
+    const mode = parsed.mode?.toLowerCase();
+    if (channel === "system" || channel === "card" || mode === "silent") {
+      return "background_or_system";
+    }
+    if (parsed.scope !== "dm") {
+      return "shared_group";
+    }
+  }
+  return "direct_user_dm";
+}
+
+function toolOutputIndicatesFailure(output: unknown): boolean {
+  if (output === undefined || output === null) return false;
+  if (typeof output === "string") {
+    const trimmed = output.trim();
+    if (/^error:/iu.test(trimmed)) return true;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return toolOutputIndicatesFailure(parsed);
+    } catch {
+      return false;
+    }
+  }
+  if (Array.isArray(output)) {
+    return output.some((entry) => toolOutputIndicatesFailure(entry));
+  }
+  if (!Predicate.isObject(output)) return false;
+  if (
+    output.isError === true ||
+    output.is_error === true ||
+    output._tag === "OrchestratorMcpFailure" ||
+    output.error != null ||
+    output.ok === false ||
+    output.delivered === false
+  ) {
+    return true;
+  }
+  if (
+    output.structuredContent !== undefined &&
+    toolOutputIndicatesFailure(output.structuredContent)
+  ) {
+    return true;
+  }
+  if (output.content !== undefined && toolOutputIndicatesFailure(output.content)) {
+    return true;
+  }
+  return false;
+}
+
+const enforceCoordinatorMemoryGuard = Effect.fn("ContextMcpToolkit.enforceCoordinatorMemoryGuard")(
+  function* (
+    threads: ThreadManagementService.ThreadManagementService["Service"],
+    threadId: (typeof McpInvocationContext.McpInvocationContext.Service)["thread"] extends
+      | { readonly threadId: infer T }
+      | undefined
+      ? T
+      : never,
+    action: "write" | "forget",
+  ) {
+    const { runs } = yield* threads.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to read Coordinator runs for memory guard", { threadId, cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Could not verify Coordinator turn state before modifying shared memory.",
+          }),
+      ),
+    );
+    const activeRun = runs.find(
+      (candidate) =>
+        candidate.status === "running" ||
+        candidate.status === "starting" ||
+        candidate.status === "waiting",
+    );
+    if (activeRun === undefined) return;
+    const messages = yield* threads.getMessagesById(threadId, [activeRun.userMessageId]).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to read triggering message for memory guard", {
+          threadId,
+          messageId: activeRun.userMessageId,
+          cause,
+        }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Could not verify triggering message before modifying shared memory.",
+          }),
+      ),
+    );
+    const turnKind = classifyCoordinatorTurnMessage(messages.get(activeRun.userMessageId));
+    if (action === "write" && turnKind !== "direct_user_dm") {
+      return yield* failWith(
+        "capability_denied",
+        turnKind === "shared_group"
+          ? "Shared group conversations cannot write to personal shared memory."
+          : "Only direct 1:1 user messages may write to shared memory (never wakes, system notices, or worker reports).",
+      );
+    }
+    if (turnKind === "background_or_system") {
+      return;
+    }
+    const { turnItems } = yield* threads
+      .getThreadRecords(threadId, ["turnItems"], { turnItemRunIds: [activeRun.id] })
+      .pipe(
+        Effect.tapError((cause) =>
+          Effect.logWarning("Failed to read Coordinator turn items for memory guard", {
+            threadId,
+            runId: activeRun.id,
+            cause,
+          }),
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Could not verify reply delivery before modifying shared memory.",
+            }),
+        ),
+      );
+    const replied = turnItems.some(
+      (item) =>
+        item.runId === activeRun.id &&
+        item.type === "dynamic_tool" &&
+        item.status === "completed" &&
+        item.toolName !== null &&
+        CONTEXT_REPLY_TOOL_RE.test(item.toolName.trim().replace(PROVIDER_TOOL_RUN_PREFIX_RE, "")) &&
+        !toolOutputIndicatesFailure(item.output),
+    );
+    if (!replied) {
+      return yield* failWith(
+        "orchestration_error",
+        "Reply to the user via send_message or react first, then call memory to save or forget shared memory so user replies stay immediate.",
+      );
+    }
+  },
+);
+
 export const layer = McpToolAccess.toLayer(ContextToolkit, {
   forward_user_message: McpToolAccess.actsAsCaller(forwardUserMessage),
+  memory: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
+      if (Option.isNone(runtimeOption)) {
+        return yield* failWith(
+          "capability_denied",
+          "Built-in memory is only available in Context Mode.",
+        );
+      }
+      const runtime = runtimeOption.value;
+      if (!(yield* runtime.isMemoryOwnedByT3)) {
+        return yield* failWith(
+          "capability_denied",
+          "Built-in memory is disabled when an external memory provider owns memory.",
+        );
+      }
+      const thread = scope.thread;
+      if (thread === undefined || !isContextCoordinatorThread(thread.threadId)) {
+        return yield* failWith(
+          "capability_denied",
+          "Only the Context Coordinator may call memory; workers should use memory_read.",
+        );
+      }
+
+      const store = runtime.memoryStore;
+      if (input.action === "read") {
+        const sinceVersion = input.since_version ?? null;
+        const synced = store.syncForPrompt({
+          sinceVersion,
+          mode: sinceVersion === null ? "snapshot" : "delta",
+          includeLogs: input.include_logs !== false,
+        });
+        if (synced.mode === "none") {
+          return {
+            version: synced.version,
+            mode: "none",
+            memory:
+              sinceVersion !== null
+                ? `Memory unchanged (v${synced.version}).`
+                : "No shared memory recorded yet.",
+          };
+        }
+        return {
+          version: synced.version,
+          mode: synced.mode,
+          memory: synced.block,
+        };
+      }
+
+      if (input.action === "search") {
+        const query = input.query?.trim() ?? "";
+        if (!query) {
+          return yield* failWith("orchestration_error", "query is required when action=search.");
+        }
+        const found = store.search(query);
+        return {
+          version: found.version,
+          total_matches: found.totalMatches,
+          matches: found.matches.map((f) => ({
+            id: f.id,
+            tier: f.tier,
+            date: f.createdOn,
+            origin: f.origin,
+            fact: f.content,
+            file: f.file,
+          })),
+        };
+      }
+
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* enforceCoordinatorMemoryGuard(threads, thread.threadId, input.action);
+
+      if (input.action === "forget") {
+        const fact = input.fact?.trim() ?? "";
+        if (!fact) {
+          return yield* failWith("orchestration_error", "fact is required when action=forget.");
+        }
+        return yield* Effect.tryPromise({
+          try: () => store.forgetUserFact(fact),
+          catch: (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message:
+                isMemoryStoreError(error) || error instanceof Error
+                  ? error.message
+                  : "Memory forget failed.",
+            }),
+        });
+      }
+
+      if (input.source !== "user_dm") {
+        return yield* failWith(
+          "orchestration_error",
+          "source must be 'user_dm' (only direct user messages may write to shared memory).",
+        );
+      }
+      if (input.tier !== "user" && input.tier !== "memory" && input.tier !== "log") {
+        return yield* failWith(
+          "orchestration_error",
+          "tier must be 'user', 'memory', or 'log' when action=write.",
+        );
+      }
+      const fact = input.fact?.trim() ?? "";
+      if (!fact) {
+        return yield* failWith("orchestration_error", "fact is required when action=write.");
+      }
+      const tier: MemoryTier = input.tier;
+      return yield* Effect.tryPromise({
+        try: () =>
+          store.writeUserFact({
+            tier,
+            fact,
+            replaces: input.replaces,
+          }),
+        catch: (error) =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message:
+              isMemoryStoreError(error) || error instanceof Error
+                ? error.message
+                : "Memory write failed.",
+          }),
+      });
+    }),
+  ),
   memory_read: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
@@ -333,7 +694,7 @@ export const layer = McpToolAccess.toLayer(ContextToolkit, {
       }
       const expectedFingerprint = input.expectedFingerprint?.trim() ?? "";
       const changes: ReadonlyArray<ConsolidationChange> = input.changes ?? [];
-      return yield* Effect.tryPromise({
+      const result = yield* Effect.tryPromise({
         try: () => runtime.memoryStore.consolidate({ expectedFingerprint, changes }),
         catch: (error) =>
           new OrchestratorMcpFailure({
@@ -344,6 +705,10 @@ export const layer = McpToolAccess.toLayer(ContextToolkit, {
                 : "Memory consolidation failed.",
           }),
       });
+      if (result.outcome === "committed") {
+        yield* runtime.syncCoordinatorMemory(threads).pipe(Effect.ignore);
+      }
+      return result;
     }),
   ),
   connect_provider: McpToolAccess.actsAsCaller((input) =>

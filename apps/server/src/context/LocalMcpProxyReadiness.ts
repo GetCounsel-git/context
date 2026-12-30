@@ -134,17 +134,21 @@ const readConfiguredToolsProxyPort = Effect.fn("Context.readConfiguredToolsProxy
   Effect.orElseSucceed(() => Option.none<string>()),
 );
 
-function defaultManagedToolsProxyEndpoint(configuredPort: Option.Option<string>): LocalMcpEndpoint {
+function defaultManagedToolsProxyEndpoint(
+  configuredPort: Option.Option<string>,
+  settings?: ServerSettings,
+): LocalMcpEndpoint {
   const rawPort = Number(Option.getOrElse(configuredPort, () => String(DEFAULT_TOOLS_PROXY_PORT)));
   const port =
     Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
       ? rawPort
       : DEFAULT_TOOLS_PROXY_PORT;
   const origin = `http://127.0.0.1:${port}`;
+  const managed = [...resolveManagedLocalProxyServers(settings)];
   return {
     origin,
     url: `${origin}/tools-mcp`,
-    serverNames: ["counsel"],
+    serverNames: managed,
   };
 }
 
@@ -358,6 +362,7 @@ export const waitForConfiguredLocalMcpProxies = Effect.fn(
   const deadline = startedAt + timeoutMs;
   let waitedForSettings = false;
   let loggedSettingsError = false;
+  let lastSettings: ServerSettings | undefined;
   let endpoints: ReadonlyArray<LocalMcpEndpoint> = [];
 
   while (true) {
@@ -379,6 +384,7 @@ export const waitForConfiguredLocalMcpProxies = Effect.fn(
       ),
     );
     if (settings !== undefined) {
+      lastSettings = settings;
       if (hasManagedContextMcpConfigured(settings)) {
         endpoints = collectManagedLocalMcpEndpoints(settings);
         break;
@@ -395,7 +401,7 @@ export const waitForConfiguredLocalMcpProxies = Effect.fn(
     // releasing recovery with an empty MCP configuration.
     const remainingMs = deadline - (yield* Clock.currentTimeMillis);
     if (remainingMs <= 0) {
-      const fallback = defaultManagedToolsProxyEndpoint(configuredPort);
+      const fallback = defaultManagedToolsProxyEndpoint(configuredPort, lastSettings);
       const waitedMs = (yield* Clock.currentTimeMillis) - startedAt;
       yield* Effect.logWarning(
         "Timed out waiting for managed Context MCP settings to load before startup recovery",

@@ -60,7 +60,10 @@ import {
   startContextAuthFlow,
 } from "./ContextAuth.ts";
 import { DEFAULT_COORDINATOR_MODEL, ensureContextCoordinator } from "./ContextCoordinator.ts";
-import { resolveFallbackProviderInstanceId } from "./ContextHostConfig.ts";
+import {
+  resolveContextKernelOwnership,
+  resolveFallbackProviderInstanceId,
+} from "./ContextHostConfig.ts";
 import {
   CONTEXT_COORDINATOR_THREAD_ID,
   CONTEXT_MESSAGE_PREFIX,
@@ -71,7 +74,9 @@ import {
   ensureContextScheduleTarget,
   getBootContextSkillsDir,
   inboundAttribute,
+  recordBootContextSkillsDir,
 } from "./ContextMode.ts";
+import { ContextRuntimeService, syncBuiltInSchedules } from "./ContextRuntimeService.ts";
 import { ContextStore } from "./ContextStore.ts";
 import {
   CLAUDE_PRIMARY_INSTANCE_ID,
@@ -410,6 +415,7 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
         yield* Effect.serviceOption(ContextUsageFallback),
       );
       const { settings, providers } = yield* loadRecommendedPresetContext;
+      const kernelOwnership = resolveContextKernelOwnership(settings);
       const fallbackProviderInstanceId = resolveFallbackProviderInstanceId(settings);
       const fallbackProviderDriver =
         fallbackProviderInstanceId === null
@@ -448,6 +454,7 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
           fallback,
           recommendedPresets,
           contextSkillsDir: getBootContextSkillsDir(),
+          kernelOwnership,
         });
       }
       const { runs: queued } = yield* projectionStore.getThreadRecords(shell.id, ["runs"], {
@@ -509,9 +516,47 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
         fallback,
         recommendedPresets,
         contextSkillsDir: getBootContextSkillsDir(),
+        kernelOwnership,
       });
     }),
   );
+
+/**
+ * Idempotently re-runs Context workspace bootstrap, skills discovery refresh, built-in schedule
+ * sync, and Coordinator shared-memory sync according to current `ServerSettings.contextHost`.
+ */
+const runtimeSyncRoute = route(
+  "POST",
+  "/api/context/runtime/sync",
+  Effect.gen(function* () {
+    const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
+    if (Option.isNone(runtimeOption)) {
+      return fail(503, "context_runtime_unavailable", "Context runtime service is unavailable.");
+    }
+    const runtime = runtimeOption.value;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    return yield* runtime.withSyncLock(
+      Effect.gen(function* () {
+        const freshSettings =
+          serverSettings.reloadFromDisk !== undefined
+            ? yield* serverSettings.reloadFromDisk
+            : yield* serverSettings.getSettings;
+        const kernelOwnership = resolveContextKernelOwnership(freshSettings);
+        const bootstrapResult = yield* runtime.bootstrapWorkspace(freshSettings);
+        yield* recordBootContextSkillsDir().pipe(Effect.ignore);
+        const syncedScheduleIds = yield* syncBuiltInSchedules(freshSettings);
+        yield* runtime.syncCoordinatorMemory(threads, freshSettings);
+        return json({
+          ok: true,
+          kernelOwnership,
+          syncedSkills: bootstrapResult?.syncedSkills ?? [],
+          syncedScheduleIds,
+        });
+      }),
+    );
+  }),
+);
 
 /** Starts the Coordinator's held queue, oldest message first: the sidecar's safety net. */
 const resumeQueueRoute = route(
@@ -1323,6 +1368,7 @@ export const layer = CONTEXT_MODE
       authPendingRoute,
       fallbackClearRoute,
       coordinatorStatusRoute,
+      runtimeSyncRoute,
       resumeQueueRoute,
       listProjectsRoute,
       registerProjectRoute,
