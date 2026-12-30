@@ -34,11 +34,13 @@ import { ContextRuntimeService } from "./ContextRuntimeService.ts";
 
 /** Whose apps the main chat can offer to connect. */
 const mainChatService = Effect.gen(function* () {
+  const connectors = yield* Effect.serviceOption(ContextConnectors);
+  if (Option.isNone(connectors)) return null;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const main = yield* threads
     .getThreadShell(CONTEXT_COORDINATOR_THREAD_ID)
     .pipe(Effect.orElseSucceed(() => null));
-  return yield* (yield* ContextConnectors).service(
+  return yield* connectors.value.service(
     main === null ? {} : { instanceId: main.modelSelection.instanceId },
   );
 });
@@ -287,12 +289,16 @@ async function runMemoryCoordinatorTool(
 
 const makePostHandler = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
-  const runtime = yield* ContextRuntimeService;
+  const runtimeOption = yield* Effect.serviceOption(ContextRuntimeService);
   const fileSystem = yield* FileSystem.FileSystem;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
 
   return Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    if (Option.isNone(runtimeOption)) {
+      return HttpServerResponse.empty({ status: 404, headers: NO_STORE });
+    }
+    const runtime = runtimeOption.value;
     if (request.headers.origin !== undefined) {
       return HttpServerResponse.empty({ status: 403 });
     }

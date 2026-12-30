@@ -15,19 +15,30 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import {
   CONTEXT_MESSAGE_PREFIX,
+  IS_LOCAL_CONTEXT_MODE,
   inboundAttribute,
   withDesktopMessageRef,
   isContextCoordinatorThread,
   isContextInboundMessage,
 } from "./ContextMode.ts";
+import {
+  extractChildPromptScope,
+  loadRecentCoordinatorContext,
+  parseInboundMessageEnvelope,
+  repliedMessageIdFromContext,
+  resolveBatchScope,
+  type ForwardedMessageAnchor,
+} from "./ContextRecentHistory.ts";
 
 const FORWARD_NOTE_MAX_CHARS = 1000;
 
@@ -41,7 +52,7 @@ const ForwardInput = Schema.Struct({
       Schema.decodeTo(TrimmedNonEmptyString),
     ),
   ).annotate({
-    description: `Only routing or missing background, e.g. what a short 'yes' refers to. Never restate the request. Max ${FORWARD_NOTE_MAX_CHARS} chars.`,
+    description: `Only off-chat routing or background not visible in recent user/Context messages (e.g. a notes folder, required provider, or newly updated preference). Recent same-scope chat context is attached automatically; never restate the request or prior chat. Max ${FORWARD_NOTE_MAX_CHARS} chars.`,
   }),
   title: OrchestratorMcpDelegateTaskInput.fields.title,
   target: Schema.optional(
@@ -55,7 +66,7 @@ const ForwardInput = Schema.Struct({
 
 export const ForwardUserMessageTool = Tool.make("forward_user_message", {
   description:
-    "Forward the user's messages verbatim, including file IDs and reply context. Pass taskId='new' to start an async worker with optional title and target. For follow-ups, reuse the returned taskId to steer mid-turn when possible, otherwise start or queue a turn. Completion wakes you.",
+    "Forward the user's messages verbatim, including file IDs, reply context, and automatic recent same-scope conversation history. Pass taskId='new' to start an async worker with optional title and target. For follow-ups, reuse the returned taskId to steer mid-turn when possible, otherwise start or queue a turn (only intervening chat since the last forward is attached). Completion wakes you.",
   parameters: ForwardInput,
   success: Schema.Struct({
     taskId: NodeId,
@@ -70,6 +81,7 @@ export const ForwardUserMessageTool = Tool.make("forward_user_message", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     OrchestratorMcpService.OrchestratorMcpService,
+    SqlClient.SqlClient,
     ThreadManagementService.ThreadManagementService,
   ],
 })
@@ -104,27 +116,39 @@ export const forwardUserMessage = Effect.fn("Context.forwardUserMessage")(functi
 
   const threads = yield* ThreadManagementService.ThreadManagementService;
   // A desktop message's ref is made from its id; only an external channel's is in its text.
-  const typed = yield* threads
-    .getThreadRecords(threadId, ["messages"], {
-      messageRoles: ["user"],
-      messageIds: messageRefs
-        .filter((ref) => ref.startsWith(DESKTOP_REF_PREFIX))
-        .map((ref) => MessageId.make(ref.slice(DESKTOP_REF_PREFIX.length))),
-    })
-    .pipe(
-      Effect.mapError(() => failure("orchestration_error", "Could not read desktop messages.")),
-    );
+  const typed = IS_LOCAL_CONTEXT_MODE
+    ? yield* threads
+        .getThreadRecords(threadId, ["messages"], {
+          messageRoles: ["user"],
+          messageIds: messageRefs
+            .filter((ref) => ref.startsWith(DESKTOP_REF_PREFIX))
+            .map((ref) => MessageId.make(ref.slice(DESKTOP_REF_PREFIX.length))),
+        })
+        .pipe(
+          Effect.mapError(() => failure("orchestration_error", "Could not read desktop messages.")),
+        )
+    : { messages: [] };
   const typedByRef = new Map(
-    typed.messages.map((message) => [
-      `${DESKTOP_REF_PREFIX}${message.id}`,
-      withDesktopMessageRef(
-        message,
-        projectComposerContextForProvider({
-          text: message.text,
-          records: message.context?.records ?? [],
-        }),
-      ),
-    ]),
+    typed.messages
+      .filter(
+        (message) =>
+          message.createdBy === "user" &&
+          message.creationSource !== "server" &&
+          message.scheduledTaskId === undefined,
+      )
+      .map((message) => [
+        `${DESKTOP_REF_PREFIX}${message.id}`,
+        {
+          message,
+          envelope: withDesktopMessageRef(
+            message,
+            projectComposerContextForProvider({
+              text: message.text,
+              records: message.context?.records ?? [],
+            }),
+          ),
+        },
+      ]),
   );
   const refs = messageRefs.map((ref) => inboundAttribute("ref", ref));
   const { messages } = yield* threads
@@ -144,10 +168,17 @@ export const forwardUserMessage = Effect.fn("Context.forwardUserMessage")(functi
       message.text.startsWith("<inbound_message "),
   );
   const envelopes: string[] = [];
+  const forwardedAnchors: ForwardedMessageAnchor[] = [];
   for (const [index, attribute] of refs.entries()) {
     const desktop = typedByRef.get(messageRefs[index]!);
     if (desktop !== undefined) {
-      envelopes.push(desktop);
+      envelopes.push(desktop.envelope);
+      forwardedAnchors.push({
+        messageId: desktop.message.id,
+        scope: "dm",
+        replyToRef: repliedMessageIdFromContext(desktop.message.context),
+        timestampMs: DateTime.toEpochMillis(desktop.message.createdAt),
+      });
       continue;
     }
     const matches = inbound.filter(({ text }) => {
@@ -162,14 +193,64 @@ export const forwardUserMessage = Effect.fn("Context.forwardUserMessage")(functi
       );
     }
     envelopes.push(match.text);
+    const parsed = parseInboundMessageEnvelope(match.text);
+    forwardedAnchors.push({
+      messageId: match.id,
+      scope: parsed.scope,
+      replyToRef: parsed.replyTo,
+      timestampMs: parsed.timestampMs ?? DateTime.toEpochMillis(match.createdAt),
+    });
   }
+
+  const batchScope = resolveBatchScope(forwardedAnchors);
+  if (batchScope === null) {
+    return yield* failure(
+      "invalid_request",
+      "Cannot forward messages from different conversation scopes together.",
+    );
+  }
+
+  let targetChild: { readonly taskId: string; readonly childThreadId: ThreadId } | undefined;
+  if (taskId !== "new") {
+    const { subagents } = yield* threads
+      .getThreadRecords(threadId, ["subagents"], {
+        subagentIds: [taskId],
+      })
+      .pipe(Effect.mapError(() => failure("orchestration_error", "Could not read the task.")));
+    const child = subagents.find((task) => task.id === taskId && task.origin === "app_owned");
+    if (child?.childThreadId == null) {
+      return yield* failure("task_not_found", `No local Coordinator task with id ${taskId}.`);
+    }
+    const childScope = extractChildPromptScope(child.prompt);
+    if (childScope !== undefined && childScope !== batchScope) {
+      return yield* failure(
+        "invalid_request",
+        "Cannot forward messages into a task started in a different conversation scope.",
+      );
+    }
+    targetChild = { taskId, childThreadId: child.childThreadId };
+  }
+
+  const recentConversation = yield* loadRecentCoordinatorContext({
+    threadId,
+    forwardedMessages: forwardedAnchors,
+    ...(targetChild === undefined ? {} : { targetChild }),
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Failed to load recent Coordinator context for forward_user_message", {
+        cause,
+      }).pipe(Effect.as("")),
+    ),
+  );
+
   const message = [
-    ...(note === undefined ? [] : [`[Coordinator background] ${quoteNote(note)}`]),
     "[T3 Code: Forwarded verbatim from the user by the Context Coordinator.]",
+    ...(recentConversation ? [recentConversation] : []),
+    ...(note === undefined ? [] : [`[Coordinator background] ${quoteNote(note)}`]),
     ...envelopes,
   ].join("\n\n");
   const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-  if (taskId === "new") {
+  if (targetChild === undefined) {
     const task = yield* service.delegateTask(
       scope,
       { task: message, title, target, mode: "async", sourceMessageRef: messageRefs[0] },
@@ -187,18 +268,9 @@ export const forwardUserMessage = Effect.fn("Context.forwardUserMessage")(functi
       link: task.link,
     };
   }
-  const { subagents } = yield* threads
-    .getThreadRecords(threadId, ["subagents"], {
-      subagentIds: [taskId],
-    })
-    .pipe(Effect.mapError(() => failure("orchestration_error", "Could not read the task.")));
-  const child = subagents.find((task) => task.id === taskId && task.origin === "app_owned");
-  if (child?.childThreadId == null) {
-    return yield* failure("task_not_found", `No local Coordinator task with id ${taskId}.`);
-  }
   const sent = yield* service.sendToThread(
     scope,
-    { threadId: child.childThreadId, message, mode: "auto" },
+    { threadId: targetChild.childThreadId, message, mode: "auto" },
     "user",
   );
   const { threadId: childThreadId, runId, status, delivery, link } = sent;

@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { type ResizableWidthHandlers, useResizableWidth } from "./useResizableWidth";
+import { THREAD_MAIN_CONTENT_MIN_WIDTH } from "../components/threadSidebarWidth";
 import { observeResize } from "../lib/observeResize";
 
 export interface PreviewPanelInlineSize {
@@ -38,34 +39,55 @@ export function usePreviewPanelInlineSize(
   const [maxWidth, setMaxWidth] = useState(() =>
     getPreviewPanelMaxWidth(typeof window === "undefined" ? 1280 : window.innerWidth, minWidth),
   );
+  const [comfortableWidth, setComfortableWidth] = useState(Infinity);
   // Rounded to 8px so a sidebar drag doesn't re-render the owner every frame.
   const [rowWidth, setRowWidth] = useState<number | null>(null);
   const fraction = options.defaultWidthFraction;
-  const defaultWidth =
+  const computedDefaultWidth =
     fraction !== undefined && rowWidth !== null
       ? Math.round(rowWidth * fraction)
       : (options.defaultWidth ?? PREVIEW_PANEL_DEFAULT_WIDTH);
-  const { width, handlers } = useResizableWidth({
+  // A default that follows the window may shrink with it, but not grow (unless rowWidth arrives).
+  const [defaultWidth, setDefaultWidth] = useState(computedDefaultWidth);
+  if (
+    (fraction !== undefined && rowWidth !== null && computedDefaultWidth !== defaultWidth) ||
+    computedDefaultWidth < defaultWidth
+  ) {
+    setDefaultWidth(computedDefaultWidth);
+  }
+  const { width, keepWidth, handlers } = useResizableWidth({
     storageKey: options.widthStorageKey ?? PREVIEW_PANEL_WIDTH_STORAGE_KEY,
     defaultWidth,
     minWidth,
     maxWidth,
+    // A narrow row still fits the default beside a smaller column.
+    softMaxWidth: Math.max(defaultWidth, comfortableWidth),
     edge: "left",
   });
   const observeRow = (host: HTMLElement) => {
     const row = container ?? (enabled ? host.parentElement : null) ?? null;
     // The panel's own window: a thread pop-out has its own width.
     const view = host.ownerDocument.defaultView ?? window;
-    // Only the derived cap is stored: the row resizes every frame of a sidebar
+    // Only the derived caps are stored: the row resizes every frame of a sidebar
     // drag, but an unchanged cap skips re-rendering the owner.
     let measuredRowWidth: number | undefined;
+    let viewportWidth = Infinity;
     const updateMaxWidth = () => {
-      setMaxWidth(getPreviewPanelMaxWidth(view.innerWidth, minWidth, measuredRowWidth));
-      const measured = measuredRowWidth ?? view.innerWidth;
+      viewportWidth = view.innerWidth;
+      const nextMaxWidth = getPreviewPanelMaxWidth(viewportWidth, minWidth, measuredRowWidth);
+      setMaxWidth(nextMaxWidth);
+      const measured = measuredRowWidth ?? viewportWidth;
       setRowWidth(Math.round(measured / 8) * 8);
+      if (measuredRowWidth === undefined) return;
+      // Past the hard cap it changes nothing.
+      setComfortableWidth(
+        Math.min(nextMaxWidth, Math.floor(measuredRowWidth) - THREAD_MAIN_CONTENT_MIN_WIDTH),
+      );
     };
     let frame = 0;
     const onResize = () => {
+      // Runs before the wider row is measured, while the old width is still rendered.
+      if (view.innerWidth > viewportWidth) keepWidth();
       if (frame !== 0) return;
       frame = view.requestAnimationFrame(() => {
         frame = 0;

@@ -28,6 +28,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { CONTEXT_MESSAGE_PREFIX, IS_LOCAL_CONTEXT_MODE } from "./ContextMode.ts";
+import { decodeXmlAttribute, repliedMessageIdFromContext } from "./ContextRecentHistory.ts";
 
 const decodeUnknownJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -45,20 +46,6 @@ const EMPTY_RESOLVED_ROOTS: ContextMessageThreadRootsResolveResult = {
 const runKey = (runId: string) => `run:${runId}`;
 const WORKER_KEY_PREFIX = "worker:";
 const workerKey = (childThreadId: string) => `${WORKER_KEY_PREFIX}${childThreadId}`;
-
-function decodeXmlAttribute(header: string, name: string): string | undefined {
-  const needle = ` ${name}="`;
-  const start = header.indexOf(needle);
-  if (start === -1) return undefined;
-  const valueStart = start + needle.length;
-  const end = header.indexOf('"', valueStart);
-  if (end === -1) return undefined;
-  return header
-    .slice(valueStart, end)
-    .replaceAll("&lt;", "<")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&amp;", "&");
-}
 
 function parseInboundHeader(item: {
   readonly creationSource?: unknown;
@@ -95,18 +82,6 @@ function plainExcerpt(raw: string): string {
   return compact.length <= MAX_EXCERPT_CHARS
     ? compact
     : `${compact.slice(0, MAX_EXCERPT_CHARS - 1)}…`;
-}
-
-function repliedMessageIdFromContext(context: unknown): string | undefined {
-  if (!Predicate.isObject(context) || !Array.isArray(context.records)) return undefined;
-  for (const record of context.records) {
-    if (!Predicate.isObject(record) || record.kind !== "response") continue;
-    const citation = record.citation;
-    if (Predicate.isObject(citation) && typeof citation.messageId === "string") {
-      return citation.messageId;
-    }
-  }
-  return undefined;
 }
 
 interface TurnItemRow {

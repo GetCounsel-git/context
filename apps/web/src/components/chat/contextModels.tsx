@@ -86,7 +86,7 @@ export function ContextModelPicker({
         )}
         popupAlign="end"
         triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-        triggerAriaLabel={label}
+        settingLabel={label}
         {...(inheritedLabel === undefined ? {} : { triggerLabel: inheritedLabel })}
         onInstanceModelChange={(instanceId, model) =>
           onChange(pickModelSelection(selection, instanceId, model))

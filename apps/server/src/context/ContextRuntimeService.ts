@@ -72,7 +72,11 @@ export const seedLocalBuiltInSchedules = Effect.fn(
   if (!IS_LOCAL_CONTEXT_MODE) return;
   const sql = yield* SqlClient.SqlClient;
   const projects = yield* ProjectService.ProjectService;
-  const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const scheduledTasksOption = yield* Effect.serviceOption(
+    ScheduledTaskService.ScheduledTaskService,
+  );
+  if (Option.isNone(scheduledTasksOption)) return;
+  const scheduledTasks = scheduledTasksOption.value;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;

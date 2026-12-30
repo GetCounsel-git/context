@@ -35,6 +35,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
+import { useStableCallback } from "~/hooks/useStableCallback";
 
 // A release outside the window can skip `mouseup`, so the next button-free
 // `mousemove` also counts.
@@ -93,6 +94,8 @@ export function TimelineMinimap({
   hasPersistentGutter,
   hitStrip: { left: hitStripLeft, width: hitStripWidth },
   items,
+  stripMap: _stripMap,
+  onMarksRegroup,
   onSelect,
 }: {
   scrollNode: HTMLElement;
@@ -103,6 +106,9 @@ export function TimelineMinimap({
     step(direction: "previous" | "next"): boolean;
   }>;
   items: ReadonlyArray<TimelineMinimapItem>;
+  stripMap: Map<string, HTMLSpanElement>;
+  /** A rail resize moved items to other strips, so their in-view state is stale. */
+  onMarksRegroup: () => void;
   onSelect: (item: TimelineMinimapItem) => void;
 }) {
   const gt = useGT();
@@ -115,11 +121,18 @@ export function TimelineMinimap({
   const [viewport, setViewportState] = useState<TimelineMinimapViewportState>(EMPTY_VIEWPORT_STATE);
 
   const [railHeight, setRailHeight] = useState(0);
+  // A rail too short for every item groups neighbours onto one strip; the pointer and
+  // keyboard still resolve single items.
+  const markCount = resolveTimelineMinimapMarkCount(items.length, railHeight);
+  const handleRailResize = useStableCallback((height: number) => {
+    setRailHeight(height);
+    if (resolveTimelineMinimapMarkCount(items.length, height) !== markCount) onMarksRegroup();
+  });
   const railRef = (node: HTMLDivElement | null) => {
     if (!node) return;
     setRailHeight(node.getBoundingClientRect().height);
     return observeResize(node, ([entry]) => {
-      if (entry) setRailHeight(entry.contentRect.height);
+      if (entry) handleRailResize(entry.contentRect.height);
     });
   };
 
@@ -272,9 +285,6 @@ export function TimelineMinimap({
     },
   }));
 
-  // A rail too short for every item groups neighbours onto one strip; the pointer and
-  // keyboard still resolve single items.
-  const markCount = resolveTimelineMinimapMarkCount(items.length, railHeight);
   const marks: TimelineMinimapItem[][] = Array.from({ length: markCount }, () => []);
   for (const [index, item] of items.entries()) {
     marks[resolveTimelineMinimapMarkIndex(index, items.length, markCount)]?.push(item);
@@ -458,7 +468,12 @@ export function TimelineMinimap({
   return (
     <>
       {createPortal(
-        <div className="pointer-events-none visible sticky bottom-0 z-40 h-0">{hitArea}</div>,
+        <div
+          data-timeline-minimap-portal
+          className="pointer-events-none visible sticky bottom-0 z-40 h-0"
+        >
+          {hitArea}
+        </div>,
         scrollNode,
       )}
       {/* Everything visible is painted outside the scroller, or macOS scroll bounce drags it with the messages. */}
