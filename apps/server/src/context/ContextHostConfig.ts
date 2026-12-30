@@ -178,3 +178,51 @@ export function resolveContextMemoryOwner(settings?: ServerSettings): ContextMem
   }
   return IS_LOCAL_CONTEXT_MODE ? "t3" : "external";
 }
+
+const HOSTED_LEGACY_SLACK_MENTION_RE =
+  /^\[Slack channel mention: channel_id=([^\s\]]+) thread_ts=([^\s\]]+)\]$/;
+const HOSTED_MIGRATION_HEADER = "[System: Migrated Clerk context]";
+
+/**
+ * Strips hosted-only trailing system footer blocks (such as the one-time Clerk migration pointer
+ * appended by the sidecar) so they never enter worker transcripts or mask legacy scope markers.
+ */
+export function stripHostedSystemFooters(body: string): string {
+  if (!IS_HOSTED_CONTEXT_MODE) return body;
+  const markerIndex = body.lastIndexOf(HOSTED_MIGRATION_HEADER);
+  if (markerIndex === -1) return body;
+  const before = body.slice(0, markerIndex);
+  if (before.length > 0 && !before.endsWith("\n")) return body;
+  const after = body.slice(markerIndex);
+  const localTimeMatch = /\n\n(\[Local time: [^\]]*\])\s*$/u.exec(after);
+  const trimmedBefore = before.trimEnd();
+  if (!localTimeMatch) return trimmedBefore;
+  return trimmedBefore ? `${trimmedBefore}\n\n${localTimeMatch[1]}` : localTimeMatch[1]!;
+}
+
+/**
+ * Hosted-only legacy fallback for historical rows and sidecars that predate the explicit
+ * `scope` attribute on `<inbound_message>`: parses the trailing `[Slack channel mention: ...]`
+ * marker emitted on `channel="slack"` shared-channel mentions.
+ */
+export function resolveLegacyConversationScope(input: {
+  readonly channel: string | undefined;
+  readonly body: string;
+}): string | undefined {
+  if (!IS_HOSTED_CONTEXT_MODE || input.channel?.trim().toLowerCase() !== "slack") {
+    return undefined;
+  }
+  const cleaned = stripHostedSystemFooters(input.body);
+  const lines = cleaned.split(/\r?\n/u);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (line === "") continue;
+    if (line.startsWith("[Local time: ") || line.startsWith("[Attachments: ")) continue;
+    const match = HOSTED_LEGACY_SLACK_MENTION_RE.exec(line);
+    if (match) {
+      return `shared:slack:${match[1]}:${match[2]}`;
+    }
+    break;
+  }
+  return undefined;
+}

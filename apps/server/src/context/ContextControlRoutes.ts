@@ -171,6 +171,7 @@ const MessageRequest = Schema.Struct({
   channel: Schema.optional(Schema.NullOr(Schema.String)),
   messageRef: Schema.optional(Schema.NullOr(Schema.String)),
   replyToRef: Schema.optional(Schema.NullOr(Schema.String)),
+  conversationScope: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMaxLength(256)))),
   providerInstanceId: Schema.optional(Schema.NullOr(Schema.String)),
   model: Schema.optional(Schema.NullOr(Schema.String)),
   /**
@@ -192,14 +193,16 @@ const modelOptions = (
   });
 
 /** The user's text as data: a leading `/` can never become a slash command, nor close the tag. */
-const inboundMessage = (body: typeof MessageRequest.Type) =>
-  `<inbound_message${inboundAttribute("timestamp", body.timestamp)}${inboundAttribute("tz", body.timezone)}${inboundAttribute(
+const inboundMessage = (body: typeof MessageRequest.Type) => {
+  const scope = body.conversationScope?.replace(/[\r\n]+/gu, "").trim() || undefined;
+  return `<inbound_message${inboundAttribute("timestamp", body.timestamp)}${inboundAttribute("tz", body.timezone)}${inboundAttribute(
     "channel",
     body.channel,
-  )}${inboundAttribute("ref", body.messageRef)}${inboundAttribute("reply_to", body.replyToRef)}>\n${body.text.replaceAll(
+  )}${inboundAttribute("ref", body.messageRef)}${inboundAttribute("reply_to", body.replyToRef)}${inboundAttribute("scope", scope)}>\n${body.text.replaceAll(
     "</inbound_message",
     "&lt;/inbound_message",
   )}\n</inbound_message>`;
+};
 
 const resolveRequestedModelSelection = Effect.fn("ContextControl.resolveRequestedModelSelection")(
   function* (providerInstanceId: string | null | undefined, model: string | null | undefined) {
