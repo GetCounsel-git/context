@@ -171,3 +171,42 @@ export function chatMentionRanges(
     end: match.index + match[0].length,
   }));
 }
+
+const MAX_MENTION_QUERY = 30;
+
+/**
+ * The `@…` being typed just before the caret, or null: the `@` must start a word, and what follows
+ * it must be one word and not a mention already.
+ */
+export function chatPendingMention(
+  text: string,
+  caret: number,
+  ranges: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+): { readonly start: number; readonly query: string } | null {
+  const query = /(?:^|[\s(["])@([^\s@]*)$/u.exec(text.slice(0, caret))?.[1];
+  if (query === undefined || query.length > MAX_MENTION_QUERY) return null;
+  const start = caret - query.length - 1;
+  return ranges.some((range) => start >= range.start && start < range.end)
+    ? null
+    : { start, query };
+}
+
+/**
+ * The people a message can mention, each under a name of their own: the card turns names back into
+ * ids, so a second Sam Lee is "Sam Lee (2)". Those in `named` keep the names they were given.
+ */
+export function chatMentionNames<Person extends { readonly id: string; readonly name: string }>(
+  named: ReadonlyArray<Person>,
+  others: ReadonlyArray<Person>,
+): ReadonlyArray<Person> {
+  const all = [...named];
+  for (const person of others) {
+    if (all.some(({ id }) => id === person.id)) continue;
+    let name = person.name;
+    for (let n = 2; all.some((other) => other.name === name); n += 1) {
+      name = `${person.name} (${n})`;
+    }
+    all.push(name === person.name ? person : { ...person, name });
+  }
+  return all;
+}

@@ -404,7 +404,7 @@ import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { mainChatSignIn, setupProviders } from "./chat/contextConnect.logic";
 import { ContextSetup } from "./chat/ContextSetup";
 import { useContextCloudMessages, CLOUD_FILE_PREFIX } from "./chat/contextCloudMessages";
-import { useContextCloudSend } from "./chat/useContextCloudSend";
+import { useContextCloudSend, useInCloud } from "./chat/useContextCloudSend";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type {
   MessagesTimelineHistoryControls,
@@ -818,8 +818,9 @@ export default function ChatView(props: ChatViewProps) {
     serverProjection,
     activeProviderThread,
   );
+  const inCloud = useInCloud(mainChat ? routeThreadRef : null);
   const serverConversationRows = useQuietThreadVisibleTurnItemsValue(
-    routeThreadDetailRef,
+    inCloud ? null : routeThreadDetailRef,
     selectConversationRows,
   );
   const serverCompactionRows = useQuietThreadVisibleTurnItemsValue(
@@ -2000,13 +2001,13 @@ export default function ChatView(props: ChatViewProps) {
   // ThreadTimeline derives the full work log. ChatView reads work rows, which every tool call
   // replaces, only for scroll anchoring and feedback placement; otherwise it keeps user messages
   // and question cards (for answer folding).
-  const workRowsRef = needsChatViewWorkEntries ? routeThreadDetailRef : null;
+  const workRowsRef = needsChatViewWorkEntries && !inCloud ? routeThreadDetailRef : null;
   const serverWorkRows = useQuietThreadVisibleTurnItems(workRowsRef);
   const serverWorkNodes = useThreadNodes(workRowsRef);
   // This window's own copies come first: they hold image previews. The rest were sent before a
   // reload or chat switch, or from another device.
-  const cloudMessages = useContextCloudMessages(mainChat);
-  const historyControls = cloudMessages.history ?? threadHistoryControls;
+  const cloudMessages = useContextCloudMessages(inCloud);
+  const historyControls = inCloud ? cloudMessages.history : threadHistoryControls;
   const sentHereIds = new Set(optimisticUserMessages.map((message) => message.id));
   const timelineEntriesInput = {
     sideChat: !mainChat,
@@ -4475,6 +4476,7 @@ export default function ChatView(props: ChatViewProps) {
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
                   mainChat={mainChat}
+                  inCloud={inCloud}
                   inlineThreads={inlineThreads}
                   entriesInput={timelineEntriesInput}
                   draftEntries={isServerThread ? null : draftTimelineEntries}

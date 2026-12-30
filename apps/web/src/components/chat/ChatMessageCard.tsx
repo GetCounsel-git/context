@@ -12,7 +12,7 @@ import type {
 } from "@t3tools/contracts/chatMessage";
 import {
   chatDisplayText,
-  chatMentionRanges,
+  chatMentionNames,
   chatOffersBroadcast,
   chatOutsideReaders,
   chatPlatformName,
@@ -22,9 +22,10 @@ import {
 } from "@t3tools/shared/chatMessage";
 import { CheckIcon, ChevronDownIcon, GlobeIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { useGT } from "gt-react";
-import { use, useEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
+import { use, useEffect, useRef, useState, type FocusEvent } from "react";
 
 import { cn } from "~/lib/utils";
+import { ChatMessageField, type MentionSearch } from "./ChatMessageField";
 import { DraftAttachments } from "./DraftAttachments";
 import { type CardSource, useRefreshOnFocus } from "./contextCloudDrafts";
 import { AGENT_CARD } from "./TimelineRowParts";
@@ -92,73 +93,6 @@ function PersonChip({ person }: { person: ChatMessagePerson }) {
   );
 }
 
-// The text and the field over it must break lines alike.
-const MESSAGE_TEXT = "col-start-1 row-start-1 min-w-0 text-sm whitespace-pre-wrap wrap-anywhere";
-
-/**
- * The message, edited in place, with each mention highlighted where it stands, as on iOS. A field
- * can't style part of its text, so the words are drawn under it and its own are clear.
- */
-function MessageField({
-  text,
-  mentions,
-  readOnly,
-  onChange,
-}: {
-  text: string;
-  mentions: ReadonlyArray<ChatMessagePerson>;
-  readOnly: boolean;
-  onChange: (text: string) => void;
-}) {
-  const gt = useGT();
-  const ranges = chatMentionRanges(text, mentions);
-  const drawn: ReactNode[] = [];
-  let from = 0;
-  for (const { start, end } of ranges) {
-    drawn.push(
-      text.slice(from, start),
-      <span key={start} data-mention className="rounded-sm bg-foreground/15 box-decoration-clone">
-        {text.slice(start, end)}
-      </span>,
-    );
-    from = end;
-  }
-  drawn.push(text.slice(from));
-  return (
-    <div className="grid px-3.5 pb-2.5">
-      <div aria-hidden className={cn(MESSAGE_TEXT, "pointer-events-none text-foreground")}>
-        {drawn}
-        {/* Holds the height of an empty message or a last empty line. */}
-        {"\u200b"}
-      </div>
-      <textarea
-        aria-label={gt`Message`}
-        placeholder={gt`Write your message`}
-        className={cn(
-          MESSAGE_TEXT,
-          "h-full resize-none overflow-hidden bg-transparent text-transparent caret-foreground outline-none selection:bg-foreground/20 placeholder:text-muted-foreground/50 read-only:cursor-default",
-        )}
-        rows={1}
-        value={text}
-        readOnly={readOnly}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          // A mention goes whole: it is selected first, and the key then deletes the selection.
-          const field = event.currentTarget;
-          if (readOnly || field.selectionStart !== field.selectionEnd) return;
-          const at = field.selectionStart;
-          const touched = ranges.find(({ start, end }) =>
-            event.key === "Backspace"
-              ? at > start && at <= end
-              : event.key === "Delete" && at >= start && at < end,
-          );
-          if (touched) field.setSelectionRange(touched.start, touched.end);
-        }}
-      />
-    </div>
-  );
-}
-
 /** A message this Mac holds. */
 export function ChatMessageCard({
   environmentId,
@@ -200,9 +134,12 @@ export function ChatMessageCard({
 export function HeldChatMessageCard({
   messageId,
   source: lookup,
+  searchPeople,
 }: {
   messageId: string;
   source: CardSource<ChatMessageActionInput, ChatMessageActionResult>;
+  /** Finds who an `@` could mean, where the card can ask. */
+  searchPeople?: MentionSearch;
 }) {
   const gt = useGT();
   const [acted, setActed] = useState<Message | null>(null);
@@ -232,7 +169,9 @@ export function HeldChatMessageCard({
   const status = message?.status ?? "pending";
   const open = status === "pending" || status === "failed";
   const readOnly = !open || busy !== null || message?.locked === true;
-  const mentions = message?.mentions ?? [];
+  // Picked here from the suggestions; the message itself lists them once it is saved.
+  const [picked, setPicked] = useState<ReadonlyArray<ChatMessagePerson>>([]);
+  const mentions = chatMentionNames(picked, message?.mentions ?? []);
   const stored = message?.fields ?? null;
   const shown: ChatMessageFields | null =
     edits ?? (stored === null ? null : { ...stored, text: chatDisplayText(stored.text, mentions) });
@@ -541,10 +480,17 @@ export function HeldChatMessageCard({
               ))}
             </div>
           ) : null}
-          <MessageField
+          <ChatMessageField
             text={shown.text}
             mentions={mentions}
             readOnly={readOnly}
+            search={message.platform === "slack" ? searchPeople : undefined}
+            onPick={(person) => {
+              const known = chatMentionNames(mentions, [{ ...person, external: false }]);
+              const mention = known.find(({ id }) => id === person.id);
+              if (mention && !picked.includes(mention)) setPicked([...picked, mention]);
+              return mention?.name ?? person.name;
+            }}
             onChange={(text) => edit({ text })}
           />
           <DraftAttachments

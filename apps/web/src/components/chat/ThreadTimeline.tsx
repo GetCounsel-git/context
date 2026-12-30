@@ -90,6 +90,7 @@ const EMPTY_RESOLVED_ROOTS: ResolvedMessageThreadRoots = { memberRoots: {}, root
 export function ThreadTimeline({
   threadDetailRef,
   mainChat,
+  inCloud,
   inlineThreads,
   entriesInput,
   draftEntries,
@@ -107,6 +108,8 @@ export function ThreadTimeline({
   threadDetailRef: ScopedThreadRef | null;
   /** Context's main chat, which groups its messages into threads. */
   mainChat: boolean;
+  /** The main chat is the one in the cloud, so nothing said on this Mac shows. */
+  inCloud: boolean;
   /** The main chat shows every message of its threads, and none opens in the side panel. */
   inlineThreads: boolean;
   /** Without the nodes: every tool call replaces them, so the timeline reads them itself. */
@@ -117,7 +120,7 @@ export function ThreadTimeline({
   syncing: boolean;
   detailLoading: boolean;
 }) {
-  const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const visibleTurnItems = useTimelineVisibleTurnItems(inCloud ? null : threadDetailRef);
   const workerShells = useDescendantSubagentShells(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);

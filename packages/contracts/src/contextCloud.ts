@@ -5,7 +5,7 @@
 import * as Schema from "effect/Schema";
 
 import { CalendarUpdateView } from "./calendarUpdate.ts";
-import { ChatMessageView } from "./chatMessage.ts";
+import { ChatMessagePlatform, ChatMessageView } from "./chatMessage.ts";
 import { EmailDraftFields } from "./emailDraft.ts";
 
 const Text = Schema.String.check(Schema.isMaxLength(4_096));
@@ -72,6 +72,16 @@ export const ContextCloudMessage = Schema.Struct({
   approval: Schema.optionalKey(ContextCloudApproval),
 });
 export type ContextCloudMessage = typeof ContextCloudMessage.Type;
+
+/** Someone a message can mention. The handle, title and picture tell two of one name apart. */
+export const ContextCloudPerson = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  handle: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  imageUrl: Schema.NullOr(Schema.String),
+});
+export type ContextCloudPerson = typeof ContextCloudPerson.Type;
 
 export const ContextCloudProvider = Schema.Literals(["google", "microsoft"]);
 export type ContextCloudProvider = typeof ContextCloudProvider.Type;
@@ -142,6 +152,12 @@ export const ContextCloudRequest = Schema.Union([
     /** For `detach`, one of the draft's own files. */
     fileId: Schema.optionalKey(Text),
   }),
+  /** Who `@query` could mean in a message there. */
+  Schema.Struct({
+    type: Schema.Literal("people"),
+    platform: ChatMessagePlatform,
+    query: Schema.String.check(Schema.isMaxLength(40)),
+  }),
   /** Where to listen for a nudge that there is something new. */
   Schema.Struct({ type: Schema.Literal("socket") }),
   /** Reads a file that goes with a draft, to show it. */
@@ -170,6 +186,8 @@ export const ContextCloudResult = Schema.Union([
   }),
   /** Null when it is no longer held. */
   Schema.Struct({ type: Schema.Literal("draft"), draft: Schema.NullOr(ContextCloudDraft) }),
+  /** Best match first. */
+  Schema.Struct({ type: Schema.Literal("people"), people: Schema.Array(ContextCloudPerson) }),
   Schema.Struct({ type: Schema.Literal("saved") }),
   Schema.Struct({
     type: Schema.Literal("draftFile"),

@@ -123,9 +123,15 @@ function CloudChatCard({ id }: { id: string }) {
     }
     return { ok: true, message: result.draft.message } as const;
   };
+  const platform = draft?.message.platform ?? "slack";
   return (
     <HeldChatMessageCard
       messageId={id}
+      searchPeople={async (query) => {
+        const cloud = window.desktopBridge?.contextCloud;
+        const result = await cloud?.({ type: "people", platform, query }).catch(() => null);
+        return result?.type === "people" ? result.people : null;
+      }}
       source={{
         data:
           draft !== null

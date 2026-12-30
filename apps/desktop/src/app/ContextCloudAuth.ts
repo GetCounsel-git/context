@@ -288,6 +288,20 @@ const toMessage = (payload: unknown): ContextCloudMessage => {
   };
 };
 
+const readPeople = Schema.decodeUnknownSync(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        name: Schema.String,
+        handle: Schema.NullOr(Schema.String),
+        title: Schema.NullOr(Schema.String),
+        image_url: Schema.NullOr(Schema.String),
+      }),
+    ),
+  }),
+);
+
 /** How long a send is followed; Counsel posts it a moment after it is asked to. */
 const SEND_FOLLOW_MS = 45_000;
 
@@ -419,6 +433,16 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         type: "draftFile",
         mimeType: response.headers.get("content-type")?.split(";")[0] ?? "application/octet-stream",
         data: new Uint8Array(await response.arrayBuffer()),
+      };
+    }
+    case "people": {
+      const url = new URL("/api/v1/ios/outbox-people", host.apiUrl || DEFAULT_API_URL);
+      url.searchParams.set("destination", request.platform);
+      url.searchParams.set("q", request.query);
+      const { data } = readPeople(await call(url, null, await accessToken(host)));
+      return {
+        type: "people",
+        people: data.map(({ image_url, ...person }) => ({ ...person, imageUrl: image_url })),
       };
     }
     case "socket": {

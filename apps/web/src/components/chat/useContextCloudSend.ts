@@ -21,6 +21,16 @@ import {
   useContextCloudInbox,
 } from "./contextCloudMessages";
 
+/** Whether the main chat is the one in the cloud. Nothing of the chat on this Mac shows then. */
+export function useInCloud(mainChat: ScopedThreadRef | null) {
+  const [{ where }] = useLocalStorage(
+    `context:setup:${mainChat?.environmentId ?? ""}`,
+    NEW_SETUP_PROGRESS,
+    ContextSetupProgress,
+  );
+  return mainChat !== null && where === "cloud" && window.desktopBridge?.contextCloud !== undefined;
+}
+
 /** Sends what is in the input, or null when this chat runs on this computer. */
 export function useContextCloudSend(
   mainChat: ScopedThreadRef | null,
@@ -38,11 +48,7 @@ export function useContextCloudSend(
   },
 ) {
   const gt = useGT();
-  const [{ where }] = useLocalStorage(
-    `context:setup:${mainChat?.environmentId ?? ""}`,
-    NEW_SETUP_PROGRESS,
-    ContextSetupProgress,
-  );
+  const inCloud = useInCloud(mainChat);
   const setPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setReplyTo = useComposerDraftStore((store) => store.setReplyTo);
   const sending = useRef(false);
@@ -53,9 +59,8 @@ export function useContextCloudSend(
     readonly replyToId?: string;
   } | null>(null);
   const cloud = window.desktopBridge?.contextCloud;
-  const inCloud = mainChat !== null && where === "cloud" && cloud !== undefined;
   useContextCloudInbox(inCloud);
-  if (!inCloud) return null;
+  if (!inCloud || cloud === undefined) return null;
 
   return async (event?: { preventDefault: () => void }) => {
     event?.preventDefault();
