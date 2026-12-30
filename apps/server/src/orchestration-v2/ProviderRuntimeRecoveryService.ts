@@ -619,6 +619,7 @@ export const make = Effect.gen(function* () {
           continue;
         }
         if (
+          !coordinatorUnattended &&
           systemMessageIds.has(run.userMessageId) &&
           !(yield* adoptStepTurn({
             messageId: run.userMessageId,

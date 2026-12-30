@@ -807,10 +807,36 @@ export const AntigravityDriver: ProviderDriver<
     }>();
 
     const startSharedProcess = Effect.fn("AntigravityDriver.startSharedProcess")(function* (
-      spawnAcpAgent: (typeof AcpSessionRuntime)["spawnAcpAgent"],
+      acpSupport: Pick<
+        Effect.Success<typeof loadAcpSupport>,
+        "spawnAcpAgent" | "snapshotAntigravityHashedMcpDirs" | "sweepAntigravityHashedMcpDirs"
+      >,
       spawn: AcpSessionRuntime.AcpSpawnInput & { readonly env: NodeJS.ProcessEnv },
       logFile: string | undefined,
     ) {
+      const preExistingHashedDirs = yield* acpSupport
+        .snapshotAntigravityHashedMcpDirs(profileDirectory)
+        .pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      let awaitExit: Effect.Effect<void> = Effect.void;
+      // Registered before spawnAcpAgent so LIFO finalization stops the process first, then sweeps.
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => awaitExit).pipe(
+          Effect.andThen(
+            acpSupport
+              .sweepAntigravityHashedMcpDirs(profileDirectory, {
+                excludeNames: preExistingHashedDirs,
+              })
+              .pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystem),
+                Effect.provideService(Path.Path, path),
+              ),
+          ),
+          Effect.uninterruptible,
+        ),
+      );
       const shell = yield* makeAntigravitySessionShell({
         directory: directories.shells,
         environment: spawn.env,
@@ -826,14 +852,14 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
-      const agent = yield* spawnAcpAgent(
-        { ...spawn, env: { ...spawn.env, ...shell.environment } },
-        { shared: true },
-      ).pipe(
-        // Shared worker processes always belong to the worker slice, never the Coordinator slice.
-        Effect.provideService(AgentScopeThreadId, undefined),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      );
+      const agent = yield* acpSupport
+        .spawnAcpAgent({ ...spawn, env: { ...spawn.env, ...shell.environment } }, { shared: true })
+        .pipe(
+          // Shared worker processes always belong to the worker slice, never the Coordinator slice.
+          Effect.provideService(AgentScopeThreadId, undefined),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+      awaitExit = agent.child.exitCode.pipe(Effect.ignore);
       return { launch: { shell, logFile }, agent };
     });
 
@@ -877,7 +903,12 @@ export const AntigravityDriver: ProviderDriver<
         contextSkillsDir,
       );
       onResolvedProfileMcpNames?.(profileMcpNames);
-      const { makeAntigravityAcpRuntime, spawnAcpAgent } = yield* loadAcpSupport;
+      const {
+        makeAntigravityAcpRuntime,
+        spawnAcpAgent,
+        snapshotAntigravityHashedMcpDirs,
+        sweepAntigravityHashedMcpDirs,
+      } = yield* loadAcpSupport;
       let sharedLogFile: string | undefined;
       const mcpServers = (runtimeInput.httpMcpServers ?? []).filter(
         (server) => !profileMcpNames.includes(String(server.name)),
@@ -914,7 +945,11 @@ export const AntigravityDriver: ProviderDriver<
                 .connect({
                   key: sharedProcessKey(executable, shared, mcpServers),
                   start: startSharedProcess(
-                    spawnAcpAgent,
+                    {
+                      spawnAcpAgent,
+                      snapshotAntigravityHashedMcpDirs,
+                      sweepAntigravityHashedMcpDirs,
+                    },
                     // The process outlives this thread, so it must not hold on to its worktree.
                     { ...spawn, cwd: profileDirectory, env: shared.process },
                     profileMcpLogFile,

@@ -234,7 +234,7 @@ const skipSection = (text: string, open: string, close: string): string | null =
 
 /** Whether `text` is exactly a buildRuntimeInstructions block; a quoted one with more text after is not. */
 function isT3RuntimeBlock(text: string): boolean {
-  if (text.startsWith("<workspace_folders>")) {
+  if (text.startsWith(T3_WORKSPACE_FOLDERS_START)) {
     return skipSection(text, "<workspace_folders>", "</workspace_folders>") === "";
   }
   if (!T3_RUNTIME_INFO_STARTS.some((prefix) => text.startsWith(prefix))) return false;

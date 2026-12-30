@@ -2868,11 +2868,14 @@ export const layer = Layer.effect(
     });
     // Unset until the first poll, which also covers a zone change while the server was off.
     const slotsZone = yield* Ref.make<string | null>(null);
+    const pendingClockReturn = yield* Ref.make(false);
 
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks", { attributes: routineSpan })(
       function* () {
         const nowMs = yield* Clock.currentTimeMillis;
         const nowNs = yield* Clock.currentTimeNanos;
+        const clock = slotCorrections.observe(nowMs);
+        if (clock.returned) yield* Ref.set(pendingClockReturn, true);
         const prevPollFinished = yield* Ref.get(lastPollFinishedAtMs);
         if (prevPollFinished !== null && nowMs - prevPollFinished > WALL_CLOCK_JUMP_THRESHOLD_MS) {
           yield* Ref.update(wakeSettleUntilNs, (until) =>
@@ -2893,13 +2896,13 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             const now = DateTime.setZone(DateTime.makeUnsafe(nowMs), DateTime.zoneMakeLocal());
             const zone = DateTime.zoneToString(now.zone);
-            const clock = slotCorrections.observe(nowMs);
+            const clockReturned = yield* Ref.getAndSet(pendingClockReturn, false);
             const previousZone = yield* Ref.get(slotsZone);
             // Until the time catches up, a run started while the clock was ahead can still save its
             // slot. That write ends the idle hint, so quiet polls skip the read.
             if (
               previousZone !== zone ||
-              clock.returned ||
+              clockReturned ||
               (clock.behind && !(yield* dueTasks.isIdle(nowMs)))
             ) {
               yield* correctSlots(now).pipe(

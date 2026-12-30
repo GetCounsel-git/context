@@ -2630,10 +2630,14 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const inheritsModel =
+      sameInheritedFamily &&
+      (advertised?.slug ?? model) ===
+        (advertisedModel(provider, inheritedSelection!.model)?.slug ?? inheritedSelection!.model);
     let options: ReadonlyArray<ProviderOptionSelection> | undefined;
-    if (inheritedSelection !== undefined && selectsModel(inheritedSelection, provider, model)) {
+    if (inheritsModel) {
       options = knownOptions(
-        withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
+        withLegacyUltracodeEffort(descriptors, inheritedSelection!.options),
         descriptors,
       );
     } else if (input.skipProjectEnablementFilter !== true) {
@@ -2662,11 +2666,7 @@ const make = Effect.gen(function* () {
       options = [...selections.values()];
     }
     // A parent on this model without a saved tier runs on the configured one, and its child matches it.
-    if (
-      inheritedSelection === undefined ||
-      !selectsModel(inheritedSelection, provider, model) ||
-      requestedOptions?.length === 0
-    ) {
+    if (!inheritsModel || requestedOptions?.length === 0) {
       options = withoutUnrequestedFastTier(options, descriptors);
     }
     let modelSelection: ModelSelection = {
