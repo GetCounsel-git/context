@@ -13,7 +13,10 @@ import {
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { CONTEXT_COORDINATOR_MODELS } from "@t3tools/shared/contextCoordinatorModels";
+import {
+  CONTEXT_COORDINATOR_MODELS,
+  getRecommendedContextModelSelection,
+} from "@t3tools/shared/contextCoordinatorModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -52,25 +55,33 @@ const pickFallbackProviderSelection = (
   providers: ReadonlyArray<ServerProvider> | undefined,
   explicitlyConfigured: boolean,
 ): ModelSelection => {
-  // Preserve hosted Counsel's pinned gpt-6.2-sol model when no explicit override was set.
-  if (!explicitlyConfigured && instanceId === "counsel") {
-    return {
-      instanceId,
-      model: "gpt-6.2-sol",
-      options: [{ id: "reasoningEffort", value: "low" }],
-    };
-  }
   const provider = providers?.find((candidate) => candidate.instanceId === instanceId);
+  const preset = getRecommendedContextModelSelection(instanceId, "coordinator", {
+    driver: provider?.driver,
+    fallbackProviderInstanceId: instanceId,
+  });
+  // Preserve the host fallback provider's canonical preset when no explicit override was set.
+  if (!explicitlyConfigured && preset !== null) {
+    return preset;
+  }
   const catalog = provider?.models.filter((model) => model.isLegacy !== true) ?? [];
   const chosen =
     catalog.find((model) => model.isDefault === true) ?? catalog[0] ?? provider?.models[0];
-  const supportsReasoningEffort =
-    chosen?.capabilities?.optionDescriptors?.some((option) => option.id === "reasoningEffort") ??
-    (provider?.driver === "codex" || instanceId === "codex" || instanceId === "counsel");
+  const fallbackOption = preset?.options?.[0];
+  const hasCanonicalDriver =
+    provider?.driver === "codex" ||
+    provider?.driver === "claudeAgent" ||
+    provider?.driver === "antigravity" ||
+    (provider === undefined && preset !== null);
+  const supportsPresetOption =
+    fallbackOption !== undefined &&
+    (chosen?.capabilities?.optionDescriptors?.some((option) => option.id === fallbackOption.id) ??
+      hasCanonicalDriver);
+  const model = chosen?.slug ?? preset?.model ?? DEFAULT_COORDINATOR_MODEL.model;
   return {
     instanceId,
-    model: chosen?.slug ?? "gpt-6.2-sol",
-    ...(supportsReasoningEffort ? { options: [{ id: "reasoningEffort", value: "low" }] } : {}),
+    model,
+    ...(supportsPresetOption && fallbackOption !== undefined ? { options: [fallbackOption] } : {}),
   };
 };
 
@@ -200,7 +211,9 @@ const pickInitialCoordinatorModelSelection = (
   }
   const hostFallbackId = resolveFallbackProviderInstanceId(settings);
   if (hostFallbackId !== null && isEnabled(hostFallbackId)) {
-    const explicitlyConfigured = settings.contextHost.fallbackProviderInstanceId !== undefined;
+    const explicitlyConfigured =
+      settings.contextHost.fallbackProviderInstanceId !== undefined &&
+      settings.contextHost.fallbackProviderInstanceId !== null;
     return pickFallbackProviderSelection(hostFallbackId, providers, explicitlyConfigured);
   }
   const byId =

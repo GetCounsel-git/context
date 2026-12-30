@@ -18,6 +18,10 @@ import type {
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ScheduledTaskError, ScheduledTaskUpsertSchedule } from "@t3tools/contracts/scheduledTask";
+import {
+  getRecommendedContextPreset,
+  getRecommendedContextPresets,
+} from "@t3tools/shared/contextCoordinatorModels";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -56,6 +60,7 @@ import {
   startContextAuthFlow,
 } from "./ContextAuth.ts";
 import { DEFAULT_COORDINATOR_MODEL, ensureContextCoordinator } from "./ContextCoordinator.ts";
+import { resolveFallbackProviderInstanceId } from "./ContextHostConfig.ts";
 import {
   CONTEXT_COORDINATOR_THREAD_ID,
   CONTEXT_MESSAGE_PREFIX,
@@ -373,6 +378,19 @@ const errorClass = (
 
 const SEND_MESSAGE_TOOL = /(^|[_.:/])(send_message|react)$/;
 
+const loadRecommendedPresetContext = Effect.gen(function* () {
+  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings.pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders.pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  return {
+    fallbackProviderInstanceId: resolveFallbackProviderInstanceId(settings),
+    providers,
+  };
+});
+
 // The projection store is built with the layer: routes only reach services the router provides.
 const coordinatorStatusRoute = Layer.unwrap(
   Effect.map(ProjectionStore.ProjectionStoreV2, (projectionStore) =>
@@ -391,6 +409,16 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
       const fallbackService = Option.getOrUndefined(
         yield* Effect.serviceOption(ContextUsageFallback),
       );
+      const { fallbackProviderInstanceId, providers } = yield* loadRecommendedPresetContext;
+      const fallbackProviderDriver =
+        fallbackProviderInstanceId === null
+          ? undefined
+          : providers?.find((candidate) => candidate.instanceId === fallbackProviderInstanceId)
+              ?.driver;
+      const recommendedPresets = getRecommendedContextPresets({
+        fallbackProviderInstanceId,
+        fallbackProviderDriver,
+      });
       if (shell === null || shell.deletedAt !== null) {
         const fallback =
           fallbackService === undefined
@@ -413,6 +441,7 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
           heldQueueCount: 0,
           oldestQueuedAt: null,
           fallback,
+          recommendedPresets,
           contextSkillsDir: getBootContextSkillsDir(),
         });
       }
@@ -473,6 +502,7 @@ const coordinatorStatus = (projectionStore: ProjectionStore.ProjectionStoreV2["S
         heldQueueCount: queuedRuns.filter((candidate) => candidate.queueHeld === true).length,
         oldestQueuedAt: isoOrNull(oldestQueued?.requestedAt),
         fallback,
+        recommendedPresets,
         contextSkillsDir: getBootContextSkillsDir(),
       });
     }),
@@ -533,6 +563,14 @@ const authStatusRoute = route(
         CONTEXT_COORDINATOR_THREAD_ID,
       );
     const coordinator = shell !== null && shell.deletedAt === null ? shell : null;
+    const { fallbackProviderInstanceId, providers } = yield* loadRecommendedPresetContext;
+    const providerDriver = providers?.find(
+      (candidate) => candidate.instanceId === instanceId,
+    )?.driver;
+    const recommended = getRecommendedContextPreset(instanceId, {
+      driver: providerDriver,
+      fallbackProviderInstanceId,
+    });
     if (instanceId === CLAUDE_PRIMARY_INSTANCE_ID) {
       const family = yield* listClaudeAccounts();
       return json({
@@ -542,6 +580,7 @@ const authStatusRoute = route(
         probeOk: family.probeOk,
         account: family.account,
         accounts: family.accounts,
+        recommended,
         coordinatorThreadId: coordinator?.id ?? null,
         lastErrorClass: errorClass(
           coordinator?.lastErrorClass,
@@ -557,6 +596,7 @@ const authStatusRoute = route(
       loggedIn: probe.loggedIn,
       probeOk: probe.probeOk,
       ...(probe.account ? { account: probe.account } : {}),
+      recommended,
       coordinatorThreadId: coordinator?.id ?? null,
       lastErrorClass: errorClass(
         coordinator?.lastErrorClass,
