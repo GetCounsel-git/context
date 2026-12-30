@@ -88,6 +88,18 @@ export const isCloudMessage = (id: string) =>
 /** Adds one just sent from here. */
 export const addCloudMessage = (message: ContextCloudMessage) => keep(merge(readKept(), [message]));
 
+/** Puts what they answered on the message that asked, until the VM's own list says so. */
+export function addCloudReaction(messageId: string, emoji: string) {
+  const react = (messages: CloudMessages) =>
+    messages.map((message) =>
+      message.id === messageId && !message.reactions.some((each) => each.emoji === emoji)
+        ? { ...message, reactions: [...message.reactions, { emoji }] }
+        : message,
+    );
+  useOlder.setState(({ older }) => ({ older: react(older) }));
+  keep(react(readKept()));
+}
+
 /** Takes the newest page. After a long time away it may not reach back to what is kept. */
 function takeNewest(page: CloudMessages, hasMore: boolean) {
   const kept = readKept();

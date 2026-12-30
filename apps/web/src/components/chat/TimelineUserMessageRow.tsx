@@ -868,15 +868,24 @@ export function FoldedMessageHeader(props: {
 }
 
 /** Its own component, so a new reactions map while the agent streams doesn't redraw the whole row. */
-function ReactionBadge({ messageId }: { messageId: string }) {
+export function ReactionBadge({ messageId, mine }: { messageId: string; mine?: boolean }) {
   const gt = useGT();
   const reactions = use(MessageReactions)?.get(messageId);
   if (!reactions) return null;
   return (
     // On the bubble's corner, as in a messaging app, so a reaction never moves the chat.
-    <span className="absolute -start-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full bg-background px-0.75 text-2xs leading-none">
+    <span
+      className={cn(
+        "absolute -top-1.5 flex h-5 min-w-5 items-center justify-center gap-0.5 rounded-full bg-background px-0.75 text-2xs leading-none",
+        mine ? "-end-1.5" : "-start-1.5",
+      )}
+    >
       {[...reactions].map((emoji) => (
-        <span key={emoji} role="img" aria-label={gt`Agent reaction ${{ emoji }}`}>
+        <span
+          key={emoji}
+          role="img"
+          aria-label={mine ? gt`Your reaction ${{ emoji }}` : gt`Agent reaction ${{ emoji }}`}
+        >
           {emoji}
         </span>
       ))}

@@ -69,6 +69,8 @@ export const ContextCloudResult = Schema.Union([
   Schema.Struct({ type: Schema.Literal("signedOut") }),
   Schema.Struct({ type: Schema.Literal("codeSent") }),
   Schema.Struct({ type: Schema.Literal("sent"), message: ContextCloudMessage }),
+  /** What was sent answered a question, so it goes on that message instead of in the chat. */
+  Schema.Struct({ type: Schema.Literal("reacted"), messageId: Text, emoji: Text }),
   Schema.Struct({
     type: Schema.Literal("messages"),
     messages: Schema.Array(ContextCloudMessage),

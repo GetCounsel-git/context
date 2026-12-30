@@ -223,6 +223,10 @@ const readMessage = Schema.decodeUnknownSync(
   }),
 );
 
+const readReaction = Schema.decodeUnknownSync(
+  Schema.Struct({ message_id: Schema.String, emoji: Schema.String }),
+);
+
 const toMessage = (payload: unknown): ContextCloudMessage => {
   const { id, role, text, created_at, reply_to_id, files, reactions } = readMessage(payload);
   return {
@@ -279,7 +283,12 @@ async function run(host: CloudAuthHost, request: Request): Promise<ContextCloudR
         ...(request.replyToId === undefined ? {} : { reply_to_id: request.replyToId }),
       };
       const url = new URL(MESSAGES_PATH, host.apiUrl || DEFAULT_API_URL);
-      return { type: "sent", message: toMessage(await call(url, body, await accessToken(host))) };
+      const sent = await call(url, body, await accessToken(host));
+      if (sent.object === "context_reaction") {
+        const { message_id, emoji } = readReaction(sent);
+        return { type: "reacted", messageId: message_id, emoji };
+      }
+      return { type: "sent", message: toMessage(sent) };
     }
     case "provider":
       return signInWithProvider(host, request.provider);

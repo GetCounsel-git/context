@@ -14,7 +14,12 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { randomUUID } from "../../lib/utils";
 import { toastManager } from "../ui/toast";
 import { ContextSetupProgress, NEW_SETUP_PROGRESS } from "./ContextSetup";
-import { addCloudMessage, isCloudMessage, useContextCloudInbox } from "./contextCloudMessages";
+import {
+  addCloudMessage,
+  addCloudReaction,
+  isCloudMessage,
+  useContextCloudInbox,
+} from "./contextCloudMessages";
 
 /** Sends what is in the input, or null when this chat runs on this computer. */
 export function useContextCloudSend(
@@ -71,7 +76,7 @@ export function useContextCloudSend(
     sending.current = true;
     const result = await cloud({ type: "send", ...attempt.current }).catch(() => null);
     sending.current = false;
-    if (result?.type !== "sent") {
+    if (result?.type !== "sent" && result?.type !== "reacted") {
       toastManager.add({
         type: "error",
         title:
@@ -79,8 +84,11 @@ export function useContextCloudSend(
       });
       return;
     }
-    addCloudMessage(result.message);
-    onDelivered();
+    if (result.type === "reacted") addCloudReaction(result.messageId, result.emoji);
+    else {
+      addCloudMessage(result.message);
+      onDelivered();
+    }
     if (replyTo) setReplyTo(draftTarget, null);
     attempt.current = null;
     // Something typed while it was on its way stays.

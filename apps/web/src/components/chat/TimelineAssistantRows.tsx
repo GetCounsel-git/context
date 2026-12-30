@@ -1,6 +1,11 @@
 import { isElectron } from "~/env";
 import { APP_BASE_NAME } from "~/branding";
-import { MessageFileCards, MessageMedia, useMessageImages } from "./TimelineUserMessageRow";
+import {
+  MessageFileCards,
+  MessageMedia,
+  ReactionBadge,
+  useMessageImages,
+} from "./TimelineUserMessageRow";
 import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import { readAloudButtonAction } from "@t3tools/client-runtime/read-aloud";
@@ -177,7 +182,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         <ReplyLeadLine itemId={row.message.id} />
         <div className={isElectron ? "flex w-full min-w-0 items-center gap-1" : undefined}>
           <div
-            className={isElectron ? (messageText ? AGENT_BUBBLE : "hidden") : undefined}
+            className={
+              isElectron ? (messageText ? cn(AGENT_BUBBLE, "relative") : "hidden") : undefined
+            }
             data-thread-find-text="true"
             ref={readAloudHighlightRoot(readAloudId)}
             onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
@@ -237,6 +244,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
                 mediaSizes={row.message.mediaSizes}
               />
             </AssistantCitationSource>
+            {row.message.cloud ? <ReactionBadge messageId={row.message.id} mine /> : null}
           </div>
           {isElectron ? <BubbleSideActions>{meta}</BubbleSideActions> : null}
         </div>
