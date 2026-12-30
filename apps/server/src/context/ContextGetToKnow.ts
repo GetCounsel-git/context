@@ -126,7 +126,7 @@ When "Learning how you work" comes back later, send these messages in your own w
 
 First, the full story, with ${fullStoryReplyTo} as \`replyToRef\` so it stays in that thread. In this order:
 1. What you understand about their work, in two or three sentences: what they do, who they do it with and what they're after. It's your read of it, for them to correct.
-2. The first system: what it does, when it runs and what they get. Attach what its first run made.
+2. The first system: what it does, when it runs and what they get. Include what its first run made (attaching the file if the worker produced a document, spreadsheet, or visual artifact).
 3. The other ideas, numbered, one line each.
 4. Only if the worker found something that can't wait: who is waiting, and what you could do about it.
 

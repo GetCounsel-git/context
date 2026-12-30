@@ -60,7 +60,7 @@ const NO_STORE = { "cache-control": "no-store" };
 const SEND_MESSAGE_TOOL = {
   name: "send_message",
   description:
-    "Send a message to the user in Context Desktop chat. Pass replyToRef when answering a specific message ref so your reply threads under it. Pass absolute local file paths under the workspace or temp directory in attach_local_paths (up to 5 files, 25 MiB each) to attach files. Name apps in connect_apps to put a Connect button for each under the message.",
+    "Send a message to the user in Context Desktop chat. Pass replyToRef with an inbound message ref or a ref returned by send_message so your reply threads under it. Pass absolute local file paths under the workspace or temp directory in attach_local_paths (up to 5 files, 25 MiB each) to attach files. Name apps in connect_apps to put a Connect button for each under the message.",
   inputSchema: {
     type: "object",
     properties: {
@@ -68,7 +68,7 @@ const SEND_MESSAGE_TOOL = {
       replyToRef: {
         type: "string",
         description:
-          "Optional: copy an inbound_message ref verbatim to thread under it; omit for plain desktop messages.",
+          "Optional: copy an inbound_message ref or a ref returned by send_message verbatim to thread under it.",
       },
       attach_local_paths: {
         type: "array",
