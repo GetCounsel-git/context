@@ -54,7 +54,18 @@ const CANONICAL_PRESETS_BY_ID: ReadonlyMap<string, CanonicalProviderPreset> = ne
   CANONICAL_PROVIDER_PRESETS.map((entry) => [entry.instanceId, entry] as const),
 );
 
+/** Reasoning effort option IDs used across the canonical Context providers. */
+export const CONTEXT_REASONING_OPTION_IDS: ReadonlySet<string> = new Set(
+  CANONICAL_PROVIDER_PRESETS.map((entry) => entry.optionId),
+);
+
 const CLAUDE_POOL_INSTANCE_ID_RE = /^claudeAgent_[A-Za-z0-9_-]{1,32}$/u;
+
+export const isCanonicalContextProviderId = (instanceId: string): boolean =>
+  CANONICAL_PRESETS_BY_ID.has(instanceId);
+
+export const isClaudePoolInstanceId = (instanceId: string): boolean =>
+  instanceId === CLAUDE_PRESET.instanceId || CLAUDE_POOL_INSTANCE_ID_RE.test(instanceId);
 
 const toRoleSelection = (
   entry: CanonicalProviderPreset,
@@ -91,26 +102,18 @@ export const CONTEXT_WORKER_MODELS: readonly [ModelSelection, ...ModelSelection[
 
 export interface ResolveContextPresetOptions {
   readonly driver?: string | undefined;
-  readonly fallbackProviderInstanceId?: ProviderInstanceId | null | undefined;
 }
 
 const resolveCanonicalEntry = (
   instanceId: string,
-  options?: ResolveContextPresetOptions,
+  driver?: string,
 ): CanonicalProviderPreset | null => {
   const direct = CANONICAL_PRESETS_BY_ID.get(instanceId);
   if (direct !== undefined) return direct;
-  if (CLAUDE_POOL_INSTANCE_ID_RE.test(instanceId)) return CLAUDE_PRESET;
-  if (options?.driver !== undefined) {
-    const byDriver = CANONICAL_PRESETS_BY_ID.get(options.driver);
-    if (byDriver !== undefined) return byDriver;
+  if (driver !== undefined) {
+    return CANONICAL_PRESETS_BY_ID.get(driver) ?? null;
   }
-  if (
-    options?.fallbackProviderInstanceId != null &&
-    instanceId === options.fallbackProviderInstanceId
-  ) {
-    return CODEX_PRESET;
-  }
+  if (isClaudePoolInstanceId(instanceId)) return CLAUDE_PRESET;
   return null;
 };
 
@@ -122,6 +125,17 @@ const toRecommendedPresets = (
 });
 
 /**
+ * Resolves the canonical reasoning effort option ID for a provider instance, or `null` when the
+ * provider has no canonical preset.
+ */
+export function getRecommendedContextOptionId(
+  instanceId: string,
+  driver?: string,
+): ContextReasoningOptionId | null {
+  return resolveCanonicalEntry(instanceId, driver)?.optionId ?? null;
+}
+
+/**
  * Resolves the canonical recommended coordinator and schedule presets for a provider instance, or
  * `null` when the provider has no canonical preset.
  */
@@ -129,7 +143,7 @@ export function getRecommendedContextPreset(
   instanceId: string,
   options?: ResolveContextPresetOptions,
 ): ContextProviderRecommendedPresets | null {
-  const entry = resolveCanonicalEntry(instanceId, options);
+  const entry = resolveCanonicalEntry(instanceId, options?.driver);
   return entry === null ? null : toRecommendedPresets(entry);
 }
 
@@ -142,7 +156,7 @@ export function getRecommendedContextModelSelection(
   role: ContextPresetRole,
   options?: ResolveContextPresetOptions,
 ): ModelSelection | null {
-  const entry = resolveCanonicalEntry(instanceId, options);
+  const entry = resolveCanonicalEntry(instanceId, options?.driver);
   if (entry === null) return null;
   return {
     instanceId,
@@ -153,25 +167,23 @@ export function getRecommendedContextModelSelection(
 
 /**
  * Returns the canonical recommended preset map keyed by provider instance ID, optionally including
- * the configured host fallback provider.
+ * the configured host fallback provider when it resolves to a canonical preset.
  */
 export function getRecommendedContextPresets(options?: {
   readonly fallbackProviderInstanceId?: ProviderInstanceId | null | undefined;
   readonly fallbackProviderDriver?: string | undefined;
 }): Record<string, ContextProviderRecommendedPresets> {
-  const presets: Record<string, ContextProviderRecommendedPresets> = {};
-  for (const entry of CANONICAL_PROVIDER_PRESETS) {
-    presets[entry.instanceId] = toRecommendedPresets(entry);
-  }
+  const entries: Array<[string, ContextProviderRecommendedPresets]> =
+    CANONICAL_PROVIDER_PRESETS.map((entry) => [entry.instanceId, toRecommendedPresets(entry)]);
+  const seen = new Set<string>(entries.map(([key]) => key));
   const fallbackId = options?.fallbackProviderInstanceId;
-  if (fallbackId != null && !(fallbackId in presets)) {
+  if (fallbackId != null && !seen.has(fallbackId)) {
     const fallbackPreset = getRecommendedContextPreset(fallbackId, {
       driver: options?.fallbackProviderDriver,
-      fallbackProviderInstanceId: fallbackId,
     });
     if (fallbackPreset !== null) {
-      presets[fallbackId] = fallbackPreset;
+      entries.push([fallbackId, fallbackPreset]);
     }
   }
-  return presets;
+  return Object.fromEntries(entries);
 }

@@ -16,6 +16,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
   CONTEXT_COORDINATOR_MODELS,
   getRecommendedContextModelSelection,
+  isCanonicalContextProviderId,
 } from "@t3tools/shared/contextCoordinatorModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -38,7 +39,11 @@ import {
   IS_LOCAL_CONTEXT_MODE,
   contextCoordinatorWorkspace,
 } from "./ContextMode.ts";
-import { availablePreset, ContextUsageFallback } from "./ContextUsageFallback.ts";
+import {
+  availablePreset,
+  ContextUsageFallback,
+  resolveContextProviderDriverHint,
+} from "./ContextUsageFallback.ts";
 
 export const DEFAULT_COORDINATOR_MODEL: ModelSelection = CONTEXT_COORDINATOR_MODELS[0];
 
@@ -53,13 +58,12 @@ const WELCOME_COMMAND_ID = CommandId.make("context-welcome");
 const pickFallbackProviderSelection = (
   instanceId: ProviderInstanceId,
   providers: ReadonlyArray<ServerProvider> | undefined,
+  settings: ServerSettings,
   explicitlyConfigured: boolean,
 ): ModelSelection => {
   const provider = providers?.find((candidate) => candidate.instanceId === instanceId);
-  const preset = getRecommendedContextModelSelection(instanceId, "coordinator", {
-    driver: provider?.driver,
-    fallbackProviderInstanceId: instanceId,
-  });
+  const driver = resolveContextProviderDriverHint(instanceId, provider?.driver, settings);
+  const preset = getRecommendedContextModelSelection(instanceId, "coordinator", { driver });
   // Preserve the host fallback provider's canonical preset when no explicit override was set.
   if (!explicitlyConfigured && preset !== null) {
     return preset;
@@ -68,20 +72,32 @@ const pickFallbackProviderSelection = (
   const chosen =
     catalog.find((model) => model.isDefault === true) ?? catalog[0] ?? provider?.models[0];
   const fallbackOption = preset?.options?.[0];
-  const hasCanonicalDriver =
-    provider?.driver === "codex" ||
-    provider?.driver === "claudeAgent" ||
-    provider?.driver === "antigravity" ||
-    (provider === undefined && preset !== null);
-  const supportsPresetOption =
-    fallbackOption !== undefined &&
-    (chosen?.capabilities?.optionDescriptors?.some((option) => option.id === fallbackOption.id) ??
-      hasCanonicalDriver);
+  const selectedOption = (() => {
+    if (fallbackOption === undefined) return undefined;
+    const descriptors = chosen?.capabilities?.optionDescriptors;
+    if (descriptors === undefined) {
+      return driver !== undefined && isCanonicalContextProviderId(driver)
+        ? fallbackOption
+        : undefined;
+    }
+    const descriptor = descriptors.find((option) => option.id === fallbackOption.id);
+    if (descriptor === undefined) return undefined;
+    if (descriptor.type === "select") {
+      const injected = new Set(descriptor.promptInjectedValues ?? []);
+      return typeof fallbackOption.value === "string" &&
+        descriptor.options.some(
+          (option) => option.id === fallbackOption.value && !injected.has(option.id),
+        )
+        ? fallbackOption
+        : undefined;
+    }
+    return typeof fallbackOption.value === "boolean" ? fallbackOption : undefined;
+  })();
   const model = chosen?.slug ?? preset?.model ?? DEFAULT_COORDINATOR_MODEL.model;
   return {
     instanceId,
     model,
-    ...(supportsPresetOption && fallbackOption !== undefined ? { options: [fallbackOption] } : {}),
+    ...(selectedOption !== undefined ? { options: [selectedOption] } : {}),
   };
 };
 
@@ -214,7 +230,7 @@ const pickInitialCoordinatorModelSelection = (
     const explicitlyConfigured =
       settings.contextHost.fallbackProviderInstanceId !== undefined &&
       settings.contextHost.fallbackProviderInstanceId !== null;
-    return pickFallbackProviderSelection(hostFallbackId, providers, explicitlyConfigured);
+    return pickFallbackProviderSelection(hostFallbackId, providers, settings, explicitlyConfigured);
   }
   const byId =
     providers === undefined
