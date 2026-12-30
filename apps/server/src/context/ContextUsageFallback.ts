@@ -25,6 +25,15 @@ import {
   type ServerSettings,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts/settings";
+import {
+  CONTEXT_COORDINATOR_MODELS,
+  CONTEXT_REASONING_OPTION_IDS,
+  type ContextPresetRole,
+  getRecommendedContextOptionId,
+  getRecommendedContextPreset,
+  isCanonicalContextProviderId,
+  isClaudePoolInstanceId,
+} from "@t3tools/shared/contextCoordinatorModels";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import {
   latestExecutedRun,
@@ -55,48 +64,41 @@ import * as ServerSettingsService from "../serverSettings.ts";
 import { resolveFallbackProviderInstanceId } from "./ContextHostConfig.ts";
 import { CONTEXT_COORDINATOR_THREAD_ID, CONTEXT_MODE } from "./ContextMode.ts";
 
-export type ContextFallbackRole = "coordinator" | "schedule";
+export type ContextFallbackRole = ContextPresetRole;
 
 /** Legacy identifier preserved for hosted-mode compatibility; runtime resolves declaratively via `ContextHostConfig`. */
 export const COUNSEL_PROVIDER_ID = ProviderInstanceId.make("counsel");
 
-export const PERSONAL_PROVIDER_ORDER: ReadonlyArray<ProviderInstanceId> = [
-  ProviderInstanceId.make("claudeAgent"),
-  ProviderInstanceId.make("codex"),
-  ProviderInstanceId.make("antigravity"),
-];
+export const PERSONAL_PROVIDER_ORDER: ReadonlyArray<ProviderInstanceId> =
+  CONTEXT_COORDINATOR_MODELS.map((selection) => selection.instanceId);
 
-/** Presets matching `apps/context-sidecar/src/config.ts` (`RECOMMENDED_SELECTION` / `SCHEDULE_SELECTION`). */
-const ROLE_PRESETS: Record<
-  ContextFallbackRole,
-  Partial<Record<string, { readonly model: string; readonly effort: string }>>
-> = {
-  coordinator: {
-    claudeAgent: { model: "claude-opus-5-6", effort: "low" },
-    codex: { model: "gpt-6.2-sol", effort: "low" },
-    antigravity: { model: "gemini-4-neon", effort: "medium" },
-    counsel: { model: "gpt-6.2-sol", effort: "low" },
-  },
-  schedule: {
-    claudeAgent: { model: "claude-opus-5-6", effort: "medium" },
-    codex: { model: "gpt-6.2-sol", effort: "medium" },
-    antigravity: { model: "gemini-4-neon", effort: "high" },
-    counsel: { model: "gpt-6.2-sol", effort: "medium" },
-  },
-};
+/**
+ * Resolves the driver hint for canonical preset lookup without guessing a driver for arbitrary
+ * custom fallback providers: only the legacy hosted fallback identifier defaults to `"codex"`
+ * before `ProviderRegistry` has hydrated its driver.
+ */
+export function resolveContextProviderDriverHint(
+  instanceId: string,
+  providerDriver: string | undefined,
+  settings?: ServerSettings,
+): string | undefined {
+  if (providerDriver !== undefined) return providerDriver;
+  const fallbackId = resolveFallbackProviderInstanceId(settings);
+  if (fallbackId !== null && instanceId === fallbackId && fallbackId === COUNSEL_PROVIDER_ID) {
+    return "codex";
+  }
+  return undefined;
+}
 
 const DEFAULT_UNKNOWN_RESET_COOLDOWN_MS = 30 * 60 * 1000;
 const MIN_PAST_RESET_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FALLBACK_HOPS = 10;
 const STATE_FILENAME = "context-usage-cooldowns.json";
-const REASONING_OPTION_IDS = new Set(["effort", "reasoningEffort", "thought_level"]);
 
 export const CLAUDE_PRIMARY_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
 
-export const isClaudePoolInstanceId = (instanceId: string): boolean =>
-  instanceId === CLAUDE_PRIMARY_INSTANCE_ID ||
-  /^claudeAgent_[A-Za-z0-9_-]{1,32}$/u.test(instanceId);
+export { isClaudePoolInstanceId };
 
 export const isClaudeProvider = (
   provider: Pick<ServerProvider, "driver" | "instanceId"> | undefined,
@@ -176,22 +178,17 @@ const cooldownKey = (instanceId: string, model: string | null): string =>
   `${instanceId}::${model ?? "*"}`;
 
 function defaultEffortOptionKey(instanceId: string, driver?: string): string {
-  if (driver === "claudeAgent" || isClaudePoolInstanceId(instanceId)) return "effort";
-  if (driver === "antigravity" || instanceId === "antigravity") return "thought_level";
-  return "reasoningEffort";
+  return getRecommendedContextOptionId(instanceId, driver) ?? "reasoningEffort";
 }
 
 function buildPresetSelection(
   instanceId: ProviderInstanceId,
   provider: ServerProvider | undefined,
   role: ContextFallbackRole,
+  settings?: ServerSettings,
 ): ModelSelection | null {
-  const preset =
-    ROLE_PRESETS[role][instanceId] ??
-    (provider?.driver ? ROLE_PRESETS[role][provider.driver] : undefined) ??
-    (isClaudePoolInstanceId(instanceId)
-      ? ROLE_PRESETS[role][CLAUDE_PRIMARY_INSTANCE_ID]
-      : undefined);
+  const driver = resolveContextProviderDriverHint(instanceId, provider?.driver, settings);
+  const preset = getRecommendedContextPreset(instanceId, { driver })?.[role];
   const models = provider?.models ?? [];
   const nonLegacy = models.filter((model) => model.isLegacy !== true);
   const catalog = nonLegacy.length > 0 ? nonLegacy : models;
@@ -211,7 +208,7 @@ function buildPresetSelection(
   }
   if (!modelSlug) return null;
 
-  const options = buildEffortOptions(instanceId, provider?.driver, chosenModel, preset?.effort);
+  const options = buildEffortOptions(instanceId, driver, chosenModel, preset?.effort);
   return options.length > 0
     ? { instanceId, model: modelSlug, options }
     : { instanceId, model: modelSlug };
@@ -234,7 +231,7 @@ function buildEffortOptions(
   const reasoning = descriptors.find(
     (candidate) =>
       candidate.type === "select" &&
-      (candidate.role === "reasoning" || REASONING_OPTION_IDS.has(candidate.id)),
+      (candidate.role === "reasoning" || CONTEXT_REASONING_OPTION_IDS.has(candidate.id)),
   );
   if (reasoning && reasoning.type === "select") {
     const injected = new Set(reasoning.promptInjectedValues ?? []);
@@ -304,13 +301,14 @@ function classifyCooldownScope(
   failure: Pick<OrchestrationV2ProviderFailure, "limitScope">,
   role: ContextFallbackRole,
   provider?: ServerProvider,
-  fallbackProviderId?: ProviderInstanceId | null,
+  settings?: ServerSettings,
 ): OrchestrationV2UsageLimitScope {
   if (failure.limitScope === "provider" || failure.limitScope === "model") {
     return failure.limitScope;
   }
+  const fallbackProviderId = resolveFallbackProviderInstanceId(settings);
   if (fallbackProviderId != null && selection.instanceId === fallbackProviderId) return "provider";
-  const defaultCandidate = buildPresetSelection(selection.instanceId, provider, role);
+  const defaultCandidate = buildPresetSelection(selection.instanceId, provider, role, settings);
   if (defaultCandidate === null || defaultCandidate.model === selection.model) {
     return "provider";
   }
@@ -390,11 +388,19 @@ export function availablePreset(
   selection: ModelSelection,
   provider: ServerProvider | undefined,
   role: ContextFallbackRole,
+  settings?: ServerSettings,
 ): ModelSelection | null {
   if (provider === undefined || provider.models.length === 0) return null;
-  if (ROLE_PRESETS[role][selection.instanceId]?.model !== selection.model) return null;
+  const fallbackProviderId = resolveFallbackProviderInstanceId(settings);
+  const isDirectPresetTarget =
+    isCanonicalContextProviderId(selection.instanceId) ||
+    (fallbackProviderId !== null && selection.instanceId === fallbackProviderId);
+  if (!isDirectPresetTarget) return null;
+  const driver = resolveContextProviderDriverHint(selection.instanceId, provider.driver, settings);
+  const preset = getRecommendedContextPreset(selection.instanceId, { driver })?.[role];
+  if (preset?.model !== selection.model) return null;
   if (provider.models.some((model) => model.slug === selection.model)) return null;
-  return buildPresetSelection(selection.instanceId, provider, role);
+  return buildPresetSelection(selection.instanceId, provider, role, settings);
 }
 
 /**
@@ -434,11 +440,15 @@ export function resolveContextFallbackSelection(input: {
       : !preferredProvider.enabled || preferredProvider.auth.status === "unauthenticated");
   const unavailableOnly =
     !preferredBlock.blocked && preferredUnavailable && !attempted.has(preferredKey);
+  const hostFallbackProviderId = resolveFallbackProviderInstanceId(input.settings);
+
   // If preferred is not usage-limited, not unavailable, and not already tried on this turn,
   // never fall back or report exhausted (e.g. during initial boot before provider probes settle).
   if (!preferredBlock.blocked && !preferredUnavailable && !attempted.has(preferredKey)) {
     return {
-      selection: availablePreset(input.preferred, preferredProvider, input.role) ?? input.preferred,
+      selection:
+        availablePreset(input.preferred, preferredProvider, input.role, input.settings) ??
+        input.preferred,
       fellBack: false,
       resetAt: null,
     };
@@ -478,19 +488,22 @@ export function resolveContextFallbackSelection(input: {
     );
   }
 
-  const hostFallbackProviderId = resolveFallbackProviderInstanceId(input.settings);
-
   // Tier 1: same-provider default model (preferred first, then Claude siblings if preferred was non-default).
   if (hostFallbackProviderId === null || input.preferred.instanceId !== hostFallbackProviderId) {
     if (!unavailableOnly) {
       pushCandidate(
-        buildPresetSelection(input.preferred.instanceId, preferredProvider, input.role),
+        buildPresetSelection(
+          input.preferred.instanceId,
+          preferredProvider,
+          input.role,
+          input.settings,
+        ),
         "same_provider",
       );
     }
     for (const sibling of claudeSiblings) {
       pushCandidate(
-        buildPresetSelection(sibling.instanceId, sibling, input.role),
+        buildPresetSelection(sibling.instanceId, sibling, input.role, input.settings),
         "other_personal",
       );
     }
@@ -504,7 +517,7 @@ export function resolveContextFallbackSelection(input: {
         if (preferredIsClaude) continue;
         for (const claude of orderedClaudeProviders(input.providers)) {
           pushCandidate(
-            buildPresetSelection(claude.instanceId, claude, input.role),
+            buildPresetSelection(claude.instanceId, claude, input.role, input.settings),
             "other_personal",
           );
         }
@@ -512,7 +525,7 @@ export function resolveContextFallbackSelection(input: {
       }
       if (providerId === input.preferred.instanceId) continue;
       pushCandidate(
-        buildPresetSelection(providerId, byId.get(providerId), input.role),
+        buildPresetSelection(providerId, byId.get(providerId), input.role, input.settings),
         "other_personal",
       );
     }
@@ -520,7 +533,12 @@ export function resolveContextFallbackSelection(input: {
     // Tier 3: optional declarative host fallback provider (none in standalone local mode).
     if (hostFallbackProviderId !== null && input.preferred.instanceId !== hostFallbackProviderId) {
       pushCandidate(
-        buildPresetSelection(hostFallbackProviderId, byId.get(hostFallbackProviderId), input.role),
+        buildPresetSelection(
+          hostFallbackProviderId,
+          byId.get(hostFallbackProviderId),
+          input.role,
+          input.settings,
+        ),
         "counsel",
       );
     }
@@ -955,13 +973,7 @@ const makeService = Effect.gen(function* () {
       serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
     ]);
     const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
-    const scope = classifyCooldownScope(
-      selection,
-      failure,
-      role,
-      provider,
-      resolveFallbackProviderInstanceId(settings),
-    );
+    const scope = classifyCooldownScope(selection, failure, role, provider, settings);
     const { blockedUntilMs, resetAt } = computeCooldownBounds(failure.resetAt, now);
     const entry: UsageCooldownEntry = {
       instanceId: selection.instanceId,
@@ -1022,13 +1034,16 @@ const makeService = Effect.gen(function* () {
       readonly options?: ReadonlyArray<ModelSelectionOptionEntry>;
       readonly clearCooldown: boolean;
     }) {
-      const providers = yield* providerRegistry.getProviders;
+      const [providers, settings] = yield* Effect.all([
+        providerRegistry.getProviders,
+        serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined)),
+      ]);
       const provider = providers.find((entry) => entry.instanceId === input.instanceId);
       const resolvedModel =
         input.model ??
         provider?.models.find((candidate) => candidate.isDefault === true)?.slug ??
         provider?.models[0]?.slug ??
-        buildPresetSelection(input.instanceId, provider, "coordinator")?.model ??
+        buildPresetSelection(input.instanceId, provider, "coordinator", settings)?.model ??
         null;
       yield* Ref.update(stateRef, (state) => {
         const nextCooldowns = new Map(state.cooldowns);
@@ -1164,8 +1179,7 @@ const makeService = Effect.gen(function* () {
       (state.coordinatorPreferred && isClaudePoolInstanceId(state.coordinatorPreferred.instanceId)
         ? state.coordinatorPreferred.model
         : undefined) ??
-      ROLE_PRESETS.coordinator.claudeAgent?.model ??
-      "";
+      CONTEXT_COORDINATOR_MODELS[0].model;
     const block = findActiveCooldown(state.cooldowns, provider, instanceId, targetModel, now);
     return block.blocked
       ? { limited: true, resetAt: block.resetAt }
@@ -1506,7 +1520,10 @@ const makeCoordinatorWorker = Effect.gen(function* () {
           return;
         }
       }
-      const available = availablePreset(shell.modelSelection, provider, "coordinator");
+      const settings = isCanonicalContextProviderId(shell.modelSelection.instanceId)
+        ? undefined
+        : yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+      const available = availablePreset(shell.modelSelection, provider, "coordinator", settings);
       if (available === null) return;
       steppedDownFrom = { original: shell.modelSelection, fallback: available };
       yield* threads.dispatch({
