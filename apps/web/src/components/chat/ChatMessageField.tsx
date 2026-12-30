@@ -101,7 +101,7 @@ export function ChatMessageField({
   const gt = useGT();
   const listId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
-  const [caret, setCaret] = useState<number | null>(null);
+  const [selected, setSelected] = useState<{ start: number; end: number } | null>(null);
   const [side, setSide] = useState<"top" | "bottom">("bottom");
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   const [highlight, setHighlight] = useState({ start: -1, query: "", index: 0 });
@@ -109,10 +109,18 @@ export function ChatMessageField({
   const [mark, setMark] = useState<HTMLSpanElement | null>(null);
 
   const ranges = chatMentionRanges(text, mentions);
+  // A click selects the name after a mention's `@`: pick someone else, or type to search.
+  const swapped = ranges.find(
+    ({ start, end }) => selected?.start === start + 1 && selected.end === end,
+  );
   const typed =
-    search === undefined || caret === null || readOnly
+    search === undefined || selected === null || readOnly
       ? null
-      : chatPendingMention(text, caret, ranges);
+      : swapped
+        ? { start: swapped.start, query: "" }
+        : selected.start === selected.end
+          ? chatPendingMention(text, selected.end, ranges)
+          : null;
   const pending = typed !== null && typed.start !== dismissedAt ? typed : null;
   const people = useSuggestions(pending, search);
   const open = pending !== null && people.length > 0;
@@ -125,14 +133,16 @@ export function ChatMessageField({
     const rect = target.getBoundingClientRect();
     const below = window.innerHeight - rect.bottom;
     setSide(below < LIST_HEIGHT && rect.top > below ? "top" : "bottom");
-    setCaret(target.selectionStart === target.selectionEnd ? target.selectionStart : null);
+    setSelected({ start: target.selectionStart, end: target.selectionEnd });
   };
   const pick = (person: ContextCloudPerson) => {
-    if (pending === null || caret === null) return;
+    if (pending === null || selected === null) return;
     const name = onPick(person);
-    field.current?.setSelectionRange(pending.start, caret);
+    field.current?.setSelectionRange(pending.start, selected.end);
+    // Only where the message has no space or punctuation of its own.
+    const spaced = /^(?:$|[\p{L}\p{N}])/u.test(text.slice(selected.end));
     // Unlike setting the text, this can be undone like any other typing.
-    document.execCommand("insertText", false, `@${name} `);
+    document.execCommand("insertText", false, spaced ? `@${name} ` : `@${name}`);
   };
 
   const plain = (from: number, to: number): ReactNode =>
@@ -150,7 +160,12 @@ export function ChatMessageField({
   for (const { start, end } of ranges) {
     drawn.push(
       plain(from, start),
-      <span key={start} data-mention className="rounded-sm bg-foreground/15 box-decoration-clone">
+      <span
+        ref={pending?.start === start ? setMark : undefined}
+        key={start}
+        data-mention
+        className="rounded-sm bg-foreground/15 box-decoration-clone"
+      >
         {text.slice(start, end)}
       </span>,
     );
@@ -187,7 +202,22 @@ export function ChatMessageField({
           setDismissedAt(null);
         }}
         onSelect={(event) => syncCaret(event.currentTarget)}
-        onBlur={() => setCaret(null)}
+        onMouseDown={(event) => {
+          // A click on selected text clears the selection only after `onClick`, so clear it first.
+          if (swapped) event.currentTarget.setSelectionRange(swapped.end, swapped.end);
+        }}
+        onClick={(event) => {
+          if (search === undefined || readOnly) return;
+          const { selectionStart: at, selectionEnd: to } = event.currentTarget;
+          const clicked = ranges.find(
+            ({ start, end }) => at >= start && to <= end && at < end && to > start,
+          );
+          if (!clicked) return;
+          event.currentTarget.setSelectionRange(clicked.start + 1, clicked.end);
+          syncCaret(event.currentTarget);
+          setDismissedAt(null);
+        }}
+        onBlur={() => setSelected(null)}
         onKeyDown={(event) => {
           // Some input methods confirm a word with an Enter that reports only keyCode 229.
           if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -209,7 +239,11 @@ export function ChatMessageField({
           }
           // A mention goes whole: it is selected first, and the key then deletes the selection.
           const { selectionStart: at, selectionEnd } = event.currentTarget;
-          if (readOnly || at !== selectionEnd) return;
+          if (readOnly) return;
+          if (swapped && (event.key === "Backspace" || event.key === "Delete")) {
+            event.currentTarget.setSelectionRange(swapped.start, swapped.end);
+          }
+          if (at !== selectionEnd) return;
           const touched = ranges.find(({ start, end }) =>
             event.key === "Backspace"
               ? at > start && at <= end
