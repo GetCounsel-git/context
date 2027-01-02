@@ -2720,7 +2720,7 @@ const make = Effect.gen(function* () {
     };
     if (canRouteClaudePool && contextUsageFallback !== undefined) {
       modelSelection = yield* contextUsageFallback.resolveClaudePoolSelection(modelSelection, {
-        projectId: input.parent.thread.projectId,
+        projectId: input.projectId ?? input.parent.thread.projectId,
       });
       const resolvedProvider = input.providers.find(
         (candidate) => candidate.instanceId === modelSelection.instanceId,
@@ -3286,22 +3286,28 @@ const make = Effect.gen(function* () {
     return "main";
   });
 
+  const newProjectWorktreeStrategy = Effect.fn("OrchestratorMcpService.newProjectWorktreeStrategy")(
+    function* (projectId: ProjectId) {
+      const { workspaceRoot } = yield* requireProject(projectId);
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const startFromOrigin = resolveProjectSettings(settings, projectId).settings
+        .newWorktreesStartFromOrigin;
+      return {
+        type: "worktree" as const,
+        baseRef: yield* resolveScheduledTaskBaseRef(workspaceRoot, startFromOrigin),
+        startFromOrigin,
+      };
+    },
+  );
+
   const scheduledTaskWorkspaceStrategy = Effect.fn(
     "OrchestratorMcpService.scheduledTaskWorkspaceStrategy",
   )(function* (boundToThread: boolean, projectId: ProjectId) {
     // Context Mode folders are not Git repositories: runs work in the folder itself.
     if (boundToThread || CONTEXT_MODE) return { type: "root" as const };
-    const { workspaceRoot } = yield* requireProject(projectId);
-    const settings = yield* serverSettings.getSettings.pipe(
-      Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
-    );
-    const startFromOrigin = resolveProjectSettings(settings, projectId).settings
-      .newWorktreesStartFromOrigin;
-    return {
-      type: "worktree" as const,
-      baseRef: yield* resolveScheduledTaskBaseRef(workspaceRoot, startFromOrigin),
-      startFromOrigin,
-    };
+    return yield* newProjectWorktreeStrategy(projectId);
   });
 
   const scheduledTaskRunModes = Effect.fn("OrchestratorMcpService.scheduledTaskRunModes")(
@@ -4328,7 +4334,7 @@ const make = Effect.gen(function* () {
         otherProject !== undefined
       ) {
         workspaceStrategy = {
-          ...(yield* scheduledTaskWorkspaceStrategy(false, otherProject.id)),
+          ...(yield* newProjectWorktreeStrategy(otherProject.id)),
           // In a plain folder, `HEAD` starts each repository from its own default branch.
           ...((yield* threadLaunch.isNonGitProject(otherProject.id)) ? { baseRef: "HEAD" } : {}),
           ...(yield* childRepositories()),
