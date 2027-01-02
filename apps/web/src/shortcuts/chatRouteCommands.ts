@@ -182,11 +182,13 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
         const groups = readProjectGroups(excludedEnvironmentIds);
         const settings = getClientSettings();
-        const scopeKeys = resolveSidebarProjectScopeKeys({
-          groups,
-          keys: sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-        });
+        const scopeKeys = new Set(
+          resolveSidebarProjectScopeKeys({
+            groups,
+            keys: sidebarProjectScopeKeys,
+            settings: selectProjectGroupingSettings(settings),
+          }),
+        );
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
         const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
@@ -197,7 +199,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
               ? visibleGroups
               : settings.boringSidebarEnabled
                 ? []
-                : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
+                : visibleGroups.filter((group) => scopeKeys.has(group.projectKey)),
           viewed: activeThread ?? activeDraftThread,
         });
         if (scopedProjectRef) {

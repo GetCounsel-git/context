@@ -1,7 +1,12 @@
+import {
+  type CaptainCounts,
+  captainStatus,
+  selectCaptainConversation,
+} from "@t3tools/client-runtime/state/captain";
 import * as DateTime from "effect/DateTime";
 import { createPortal } from "react-dom";
 import type { LegendListRef } from "@legendapp/list/react";
-import { T } from "gt-react";
+import { T, useMessages } from "gt-react";
 import { WorkerActivity } from "./WorkerActivity";
 import { ActivityStrip } from "./ActivityStrip";
 import { AgentTroubleStatus } from "./AgentTroubleStatus";
@@ -43,6 +48,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2Run,
+  ThreadCaptain,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   type ComponentProps,
@@ -59,6 +65,7 @@ import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
 import {
   useDescendantSubagentShells,
   useQuietThreadShells,
+  useThreadCatchingUp,
   useThreadNodes,
   useTimelineVisibleTurnItems,
 } from "../../state/entities";
@@ -69,12 +76,14 @@ import {
   resolveThreadSwitchTimeline,
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
+import { CaptainStatusLine } from "./CaptainStatusLine";
 import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { openFileLinkFromChat } from "../files/FilePreviewDialog";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
 import { useContextSetupNote } from "./ContextSetup";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
+import { CaptainTimelineContext } from "./TimelineRowParts";
 import { usePanelSlot } from "./panelSlots";
 import { useReplyTarget } from "./useReplyTarget";
 
@@ -97,6 +106,10 @@ export function ThreadTimeline({
   detailLoading,
   workerTasks,
   onOpenWorkers,
+  captain,
+  captainWorking,
+  captainCounts,
+  onShowCaptainActivity,
   ...timelineProps
 }: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries" | "runs"> & {
   runs: readonly OrchestrationV2Run[];
@@ -115,10 +128,33 @@ export function ThreadTimeline({
   activeThreadKey: string | null;
   syncing: boolean;
   detailLoading: boolean;
+  /** Set while the thread is a captain whose work stays hidden. */
+  captain: ThreadCaptain | null;
+  captainWorking: boolean;
+  captainCounts: CaptainCounts;
+  onShowCaptainActivity: () => void;
 }) {
-  const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const m = useMessages();
+  const allTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
+  const visibleTurnItems = selectCaptainConversation(allTurnItems, captain);
+  const status =
+    captain === null || detailLoading
+      ? null
+      : captainStatus(
+          {
+            rows: allTurnItems,
+            shown: visibleTurnItems,
+            sending: entriesInput.optimisticMessages.length > 0 && captainWorking,
+            working: captainWorking,
+            counts: captainCounts,
+          },
+          m,
+        );
   const workerShells = useDescendantSubagentShells(threadDetailRef);
   const nodes = useThreadNodes(threadDetailRef);
+  // A thread reopened from memory reads "live" until its sync answers, so `syncing` misses it.
+  // Only a working thread follows its end smoothly, so only that one listens.
+  const awaitingSync = useThreadCatchingUp(timelineProps.isWorking ? threadDetailRef : null);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
@@ -665,48 +701,56 @@ export function ThreadTimeline({
   });
   const timelines = (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
-      <MessageThreads value={threads}>
-        {hostElement &&
-        roster &&
-        (threads || roster.active.length || (!timelineProps.isWorking && roster.recent.length))
-          ? createPortal(
-              <WorkerActivity
-                key={activeThreadKey}
-                roster={roster}
-                working={timelineProps.isWorking}
-                onOpenThread={timelineProps.onOpenThread}
-                onOpenWorkers={onOpenWorkers}
-                onStopWorker={stopWorker}
-              />,
-              hostElement,
-            )
-          : null}
-        <ThreadFindTimelineContext value={foundRootId === null ? find : quietFind}>
-          <MessagesTimeline
-            {...timelineProps}
-            activityHost={roster?.active.length ? null : hostElement}
-            syncing={syncing}
-            timelineEntries={timelineEntries}
-            showWorkingRow={!parent}
-            emptyNote={setupNote}
-            footer={
-              setupNote && timelineEntries.length > 0 ? (
-                <>
-                  {timelineProps.footer}
-                  <div className="messages-timeline-row-frame">
-                    <div className="chat-content-lane py-2 ps-3.5">{setupNote}</div>
-                  </div>
-                </>
-              ) : (
-                timelineProps.footer
+      <CaptainTimelineContext value={captain !== null}>
+        <MessageThreads value={threads}>
+          {hostElement &&
+          roster &&
+          (threads || roster.active.length || (!timelineProps.isWorking && roster.recent.length))
+            ? createPortal(
+                <WorkerActivity
+                  key={activeThreadKey}
+                  roster={roster}
+                  working={timelineProps.isWorking}
+                  onOpenThread={timelineProps.onOpenThread}
+                  onOpenWorkers={onOpenWorkers}
+                  onStopWorker={stopWorker}
+                />,
+                hostElement,
               )
-            }
-            onReplyToResponse={
-              threads && !inlineThreads ? replyInThread : timelineProps.onReplyToResponse
-            }
-          />
-        </ThreadFindTimelineContext>
-      </MessageThreads>
+            : null}
+          <ThreadFindTimelineContext value={foundRootId === null ? find : quietFind}>
+            <MessagesTimeline
+              {...timelineProps}
+              activityHost={roster?.active.length ? null : hostElement}
+              syncing={syncing}
+              awaitingSync={awaitingSync}
+              timelineEntries={timelineEntries}
+              showWorkingRow={!parent}
+              emptyNote={setupNote}
+              footer={
+                status !== null || (setupNote && timelineEntries.length > 0) ? (
+                  <>
+                    {status !== null ? (
+                      <CaptainStatusLine status={status} onShowActivity={onShowCaptainActivity} />
+                    ) : null}
+                    {timelineProps.footer}
+                    {setupNote && timelineEntries.length > 0 ? (
+                      <div className="messages-timeline-row-frame">
+                        <div className="chat-content-lane py-2 ps-3.5">{setupNote}</div>
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  timelineProps.footer
+                )
+              }
+              onReplyToResponse={
+                threads && !inlineThreads ? replyInThread : timelineProps.onReplyToResponse
+              }
+            />
+          </ThreadFindTimelineContext>
+        </MessageThreads>
+      </CaptainTimelineContext>
       {messagesSlot && openRootId
         ? createPortal(
             <ThreadFindTimelineContext value={foundRootId === openRootId ? find : quietFind}>

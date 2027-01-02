@@ -4,6 +4,7 @@ import {
   type AssistantCitation,
 } from "@t3tools/contracts/assistantCitations";
 import type { ResponseContextRecord } from "@t3tools/contracts/composerContext";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   assistantCitationLabel,
   serializeAssistantCitation,
@@ -43,7 +44,10 @@ import { observeAssistantCitationCommentSource } from "./AssistantCitationSource
 import { composerFloatingLayerProps } from "./composerEventScope";
 import { textDirection } from "~/textDirection";
 
-function useCitationSourceLinkProps(citation: AssistantCitation) {
+function useCitationSourceLinkProps(
+  citation: AssistantCitation,
+  threadRef: ScopedThreadRef | null,
+) {
   const navigate = useNavigate();
   const parentThreadId = useSideChatParentId(
     scopeThreadRef(citation.environmentId, citation.threadId),
@@ -55,7 +59,7 @@ function useCitationSourceLinkProps(citation: AssistantCitation) {
         return;
       }
       event.preventDefault();
-      openAssistantCitation(navigate, citation, parentThreadId);
+      openAssistantCitation(navigate, citation, threadRef);
     },
   };
 }
@@ -152,18 +156,20 @@ function useCitedPassageHighlight(citation: AssistantCitation) {
 /** A quote as one pill. Pointing at it previews the passage; clicking it goes to the source. */
 function CitationPill({
   citation,
+  threadRef,
   copyMarkdown,
   text = flat(citation.text),
   label,
   className,
 }: {
   citation: AssistantCitation;
+  threadRef: ScopedThreadRef | null;
   copyMarkdown: string;
   text?: string;
   label: string;
   className?: string;
 }) {
-  const linkProps = useCitationSourceLinkProps(citation);
+  const linkProps = useCitationSourceLinkProps(citation, threadRef);
   const highlight = useCitedPassageHighlight(citation);
   const { before, after } = quoteContext(citation);
   return (
@@ -204,9 +210,13 @@ function CitationPill({
 /** A passage quoted from a response, then the user's comment on it as text. */
 export function AssistantCitationEmbed({
   citation,
+  threadRef = null,
   trailing,
 }: {
   citation: AssistantCitation;
+  /** The thread the quote shows in. */
+  threadRef?: ScopedThreadRef | null;
+  leading?: boolean;
   /** Whether it ends its block. Otherwise the text after it starts a line, apart from the comment. */
   trailing: boolean;
 }) {
@@ -217,6 +227,7 @@ export function AssistantCitationEmbed({
     <span data-markdown-copy={serializeAssistantCitation(citation)}>
       <CitationPill
         citation={citation}
+        threadRef={threadRef}
         copyMarkdown={serializeAssistantCitation(quoted)}
         label={gt`Go to quoted response: ${{ label: assistantCitationLabel(quoted) }}`}
       />
@@ -236,9 +247,12 @@ export function AssistantCitationEmbed({
 /** The response a message replies to: its subagents, when it had any, or how it starts. */
 export function ResponseReplyPill({
   record,
+  threadRef,
   copyMarkdown,
 }: {
   record: ResponseContextRecord;
+  /** The thread the reply shows in. */
+  threadRef: ScopedThreadRef | null;
   copyMarkdown: string;
 }) {
   const gt = useGT();
@@ -246,6 +260,7 @@ export function ResponseReplyPill({
   return (
     <CitationPill
       citation={record.citation}
+      threadRef={threadRef}
       copyMarkdown={copyMarkdown}
       label={gt`Go to the response this replies to: ${{ label: record.label }}`}
       {...(title ? { text: title } : {})}
@@ -256,9 +271,12 @@ export function ResponseReplyPill({
 /** The quote pill in the composer, with its comment and the comment's editor. */
 export function AssistantCitationChip({
   citation,
+  threadRef,
   commentEditor,
 }: {
   citation: AssistantCitation;
+  /** The thread the chip shows in. */
+  threadRef: ScopedThreadRef | null;
   commentEditor?: {
     open: boolean;
     sourceAnchor?: AssistantCitationSourceAnchor | undefined;
@@ -422,6 +440,7 @@ export function AssistantCitationChip({
     >
       <CitationPill
         citation={citation}
+        threadRef={threadRef}
         copyMarkdown={serializeAssistantCitation(citation)}
         label={gt`View cited assistant text: ${{ label }}`}
         className={cn(
@@ -435,6 +454,18 @@ export function AssistantCitationChip({
         <Popover
           open={commentEditor.open && !voiceSetupOpen}
           onOpenChange={(open, eventDetails) => {
+            if (
+              !open &&
+              eventDetails.reason === "escape-key" &&
+              (eventDetails.event.repeat ||
+                eventDetails.event.metaKey ||
+                eventDetails.event.ctrlKey ||
+                eventDetails.event.altKey ||
+                eventDetails.event.shiftKey)
+            ) {
+              eventDetails.cancel();
+              return;
+            }
             if (!open && !settleDraftOnClose(eventDetails.reason)) {
               eventDetails.cancel();
               return;

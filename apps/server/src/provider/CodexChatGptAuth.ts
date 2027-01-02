@@ -446,13 +446,15 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
     const saved = yield* readSessions;
     yield* checkExpectedSession(saved, guard?.expected);
     if (guard) yield* guard.assertHeld;
+    const activeClientId = activate ? record.clientId : (saved.activeClientId ?? record.clientId);
     yield* writeSessions({
-      activeClientId: activate ? record.clientId : saved.activeClientId,
+      activeClientId,
       sessions: [
         ...saved.sessions.filter((session) => session.clientId !== record.clientId),
         record,
       ],
     });
+    return activeClientId === record.clientId;
   });
   const clearTokens = Effect.fn("CodexChatGptAuth.clearTokens")(function* (
     guard?: SessionMutationGuard,
@@ -823,38 +825,44 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
           "ChatGPT returned an unsupported connection. Sign in again.",
         );
       const scopes = tokens.scope.split(/\s+/).filter(Boolean);
-      const activatesCredentials = scopes.includes(REQUIRED_SCOPE) || Option.isNone(yield* read);
+      const sharingEnabled = scopes.includes(REQUIRED_SCOPE);
+      const activatesCredentials = sharingEnabled || Option.isNone(yield* read);
       if (activatesCredentials) yield* context.commitCredentials;
-      yield* lock.withPermit(
-        withSessionLock(
-          Effect.gen(function* () {
-            yield* saveRegistration({
-              clientId,
-              redirectUri,
-              sharingEnabled: scopes.includes(REQUIRED_SCOPE),
-              ...identity,
-            });
-            yield* save(
-              {
+      const active = yield* lock
+        .withPermit(
+          withSessionLock(
+            Effect.gen(function* () {
+              yield* saveRegistration({
                 clientId,
-                accessToken: tokens.access_token,
-                idToken: tokens.id_token!,
-                issuer: endpoints.issuer,
-                refreshToken: tokens.refresh_token ?? null,
-                expiresAt: issuedAt + tokens.expires_in * 1000,
-                earliestRefreshAt: earliest(tokens.earliest_refresh_at),
-                scopes,
+                redirectUri,
+                sharingEnabled,
                 ...identity,
-              },
-              scopes.includes(REQUIRED_SCOPE) || Option.isNone(yield* read),
-            );
-          }),
-        ),
-      );
-      if (!scopes.includes(REQUIRED_SCOPE))
+              });
+              return yield* save(
+                {
+                  clientId,
+                  accessToken: tokens.access_token,
+                  idToken: tokens.id_token!,
+                  issuer: endpoints.issuer,
+                  refreshToken: tokens.refresh_token ?? null,
+                  expiresAt: issuedAt + tokens.expires_in * 1000,
+                  earliestRefreshAt: earliest(tokens.earliest_refresh_at),
+                  scopes,
+                  ...identity,
+                },
+                sharingEnabled,
+              );
+            }),
+          ),
+        )
+        .pipe(
+          Effect.tap((changed) => (changed ? context.credentialsChanged : Effect.void)),
+          Effect.uninterruptible,
+        );
+      if (!sharingEnabled)
         return yield* failure(
           "sharing",
-          previous && previous.clientId !== clientId
+          !active
             ? "Token sharing was not enabled for the new account. Your existing ChatGPT connection is unchanged."
             : "Signed in with ChatGPT, but token sharing is disabled. Sign in again and enable token sharing, or use another provider.",
         );
@@ -958,13 +966,13 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
         : failure("refresh", "Could not renew the ChatGPT connection. Retry, or sign in again.");
     }
     const tokens = exchanged.success;
-    if (!tokens.refresh_token || tokens.token_type.toLowerCase() !== "bearer") {
+    if (tokens.token_type.toLowerCase() !== "bearer") {
       return yield* failure("refresh", "ChatGPT returned an invalid renewal. Sign in again.");
     }
     record = {
       ...record,
       accessToken: tokens.access_token,
-      refreshToken: tokens.refresh_token,
+      refreshToken: tokens.refresh_token ?? record.refreshToken,
       expiresAt: now + tokens.expires_in * 1000,
       earliestRefreshAt: earliest(tokens.earliest_refresh_at),
       scopes: tokens.scope.split(/\s+/).filter(Boolean),

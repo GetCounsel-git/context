@@ -1,8 +1,10 @@
 import {
   markdownMinimapPreview,
   resolveTimelineMinimapPreview,
+  type KnowsModel,
   type TimelineMinimapItem,
 } from "./timelineMinimapItems";
+import { modelMentionKey, modelMentionKeysAtom } from "./ModelMentionChip";
 import { messageThreadUpdate } from "@t3tools/client-runtime/side-thread";
 import { MessageThreads } from "./messageThreads";
 import { ThreadStatusChip } from "./MessageThreadStatus";
@@ -19,6 +21,8 @@ import {
   type SyntheticEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { Button } from "../ui/button";
@@ -90,6 +94,7 @@ const EMPTY_VIEWPORT_STATE: TimelineMinimapViewportState = {
 
 export function TimelineMinimap({
   ref,
+  environmentId,
   scrollNode,
   hasPersistentGutter,
   hitStrip: { left: hitStripLeft, width: hitStripWidth },
@@ -98,6 +103,7 @@ export function TimelineMinimap({
   onMarksRegroup,
   onSelect,
 }: {
+  environmentId: EnvironmentId;
   scrollNode: HTMLElement;
   hasPersistentGutter: boolean;
   hitStrip: { left: number; width: number };
@@ -113,6 +119,7 @@ export function TimelineMinimap({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const registry = use(RegistryContext);
   const [mountedAt] = useState(currentEpochMs);
   const [dismissedNewsIds, setDismissedNewsIds] = useState<ReadonlySet<string>>(() => new Set());
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
@@ -169,6 +176,10 @@ export function TimelineMinimap({
     return rootId !== null && (threads?.roots.get(rootId)?.workers.size ?? 0) > 0;
   };
   /** An unread thread previews what arrived, not its first answer. Inline, that has its own mark. */
+  const readModelCatalog = (): KnowsModel => {
+    const keys = registry.get(modelMentionKeysAtom(environmentId));
+    return (instanceId, model) => keys.has(modelMentionKey(instanceId, model));
+  };
   const previewOf = (item: TimelineMinimapItem | null) => {
     if (!item) return null;
     const rootId = threadRootIdOf(item);
@@ -178,15 +189,15 @@ export function TimelineMinimap({
         : undefined;
     if (item.fromAssistant) {
       if (latest && latest.id !== item.id) {
-        const heading = markdownMinimapPreview(item.assistantText);
-        const body = markdownMinimapPreview(latest.text);
+        const heading = markdownMinimapPreview(item.assistantText, readModelCatalog);
+        const body = markdownMinimapPreview(latest.text, readModelCatalog);
         return {
           heading,
           fallbackHeading: heading === null && body === null ? ("assistant" as const) : null,
           body,
         };
       }
-      const body = markdownMinimapPreview(latest?.text ?? item.assistantText);
+      const body = markdownMinimapPreview(latest?.text ?? item.assistantText, readModelCatalog);
       return {
         heading: null,
         fallbackHeading: body === null ? ("assistant" as const) : null,
@@ -195,6 +206,7 @@ export function TimelineMinimap({
     }
     const resolved = resolveTimelineMinimapPreview(
       latest ? { ...item, assistantText: latest.text } : item,
+      readModelCatalog,
     );
     return {
       heading: resolved?.userText ?? null,

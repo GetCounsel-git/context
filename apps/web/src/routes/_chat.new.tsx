@@ -1,4 +1,5 @@
 import { parseNewThreadLink } from "@t3tools/client-runtime/prompt-links";
+import { useAtomValue } from "@effect/atom-react";
 import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
 import { NewThreadLinkView } from "../components/promptLinks/NewThreadLinkView";
@@ -7,16 +8,21 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/
 import { SidebarInset } from "../components/ui/sidebar";
 import { useFormattingLocale } from "../i18n/I18nProvider";
 import { useIsContextMode } from "../state/contextMode";
+import { useProjects } from "../state/entities";
+import { allReachableShellsLiveAtom } from "../state/shell";
 
 function NewThreadLinkRoute() {
   const isContextMode = useIsContextMode();
   const search = useRawLocationSearch();
   const resolve = useMessages();
   const locale = useFormattingLocale();
+  const projects = useProjects();
+  const ready = useAtomValue(allReachableShellsLiveAtom);
   if (isContextMode) {
     return <Navigate to="/" replace />;
   }
-  const parsed = parseNewThreadLink(search, resolve, { locale });
+  // Until the projects load, none can vouch for the link's host. The view waits for them too.
+  const parsed = parseNewThreadLink(search, resolve, { locale, projects, anyHost: !ready });
   if (!parsed.ok) {
     return (
       <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
