@@ -1118,6 +1118,7 @@ export interface WaitForAntigravityMcpServersOptions {
   readonly sessionId?: string;
   /** True on a shared daemon: only attribute session-ID-correlated log lines to session servers. */
   readonly strictSessionScope?: boolean;
+  readonly csrfToken?: string | undefined;
 }
 
 export interface AntigravityMcpWaitResult {
@@ -1158,6 +1159,7 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
     logFile: string,
     options?: WaitForAntigravityMcpServersOptions,
   ): Effect.fn.Return<AntigravityMcpWaitResult, never, FileSystem.FileSystem | Path.Path> {
+    const csrfToken = options?.csrfToken;
     const fs = yield* FileSystem.FileSystem;
     const profileNames = yield* readAntigravityProfileMcpNames(profileDirectory);
     const profileNameSet = new Set(profileNames);
@@ -1221,7 +1223,10 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
     const settled = HttpClient.post(
       `http://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetMcpServerStates`,
       {
-        headers: { "Connect-Protocol-Version": "1" },
+        headers: {
+          "Connect-Protocol-Version": "1",
+          ...(csrfToken === undefined ? {} : { "x-antigravity-csrf-token": csrfToken }),
+        },
         body: HttpBody.text("{}", "application/json"),
       },
     ).pipe(

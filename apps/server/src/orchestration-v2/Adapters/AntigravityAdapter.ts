@@ -60,6 +60,7 @@ import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityCli
 import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import {
   antigravitySteerWasRead,
+  readAntigravityTurnUsage,
   watchAntigravityPromptOutcome,
 } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
@@ -128,6 +129,20 @@ const ANTIGRAVITY_PROMPT_ACTIVITY: ReadonlySet<string> = new Set([
   "tool_call_update",
   "plan",
 ]);
+// Built-in agy slash commands neutralized inside `<assistant_citations>` before session commands arrive.
+const ANTIGRAVITY_BUILTIN_SLASH_COMMANDS = [
+  "goal",
+  "swarm",
+  "teamwork",
+  "compact",
+  "schedule",
+  "browser",
+  "plan",
+  "grill-me",
+  "learn",
+  "boost",
+  "logout",
+];
 
 /** Thread variables reach the driver here; `makeAntigravityAcpRuntime` never reads them. */
 export type AntigravityAdapterRuntimeInput = Omit<
@@ -141,6 +156,7 @@ export type AntigravityAdapterRuntimeInput = Omit<
   readonly onResolvedLogFile?: (logFile: string | undefined) => void;
   /** Reports profile-configured MCP server names so colliding hashed names stay non-exempt. */
   readonly onResolvedProfileMcpNames?: (names: ReadonlyArray<string>) => void;
+  readonly profileMcpCsrfToken?: string;
 };
 
 // A child transcript can still encode the thinking level in the model ID.
@@ -176,6 +192,8 @@ export interface AntigravityAdapterOptions {
       readonly profileMcpLogFile?: string | undefined;
       /** True when this session shares an `agy acp` process with other threads. */
       readonly isSharedSession?: boolean | undefined;
+      /** The token that process checks, for the same case. */
+      readonly profileMcpCsrfToken?: string | undefined;
     },
     EffectAcpErrors.AcpError | ProviderSetupError,
     Scope.Scope
@@ -266,6 +284,7 @@ export function makeAntigravityAcpAdapterFlavor(
     readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"] & {
       readonly profileMcpLogFile?: string | undefined;
       readonly isSharedSession?: boolean | undefined;
+      readonly profileMcpCsrfToken?: string | undefined;
     };
     readonly cwd: string;
     readonly resumeSessionId?: string;
@@ -279,8 +298,9 @@ export function makeAntigravityAcpAdapterFlavor(
     readonly acpMcpServers?: Parameters<typeof antigravitySessionMcpNames>[0]["acpMcpServers"];
     readonly httpMcpServers?: Parameters<typeof antigravitySessionMcpNames>[0]["httpMcpServers"];
     readonly profileMcpLogFile: string | undefined;
+    readonly profileMcpCsrfToken?: string | undefined;
   }) {
-    const { runtime, profileMcpLogFile } = params;
+    const { runtime, profileMcpLogFile, profileMcpCsrfToken } = params;
     const strictSessionScope = runtime.isSharedSession === true;
     let profileMcpChecked = false;
     let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
@@ -532,6 +552,7 @@ export function makeAntigravityAcpAdapterFlavor(
                   logOffset,
                   strictSessionScope,
                   ...(sessionId === undefined ? {} : { sessionId }),
+                  ...(profileMcpCsrfToken === undefined ? {} : { csrfToken: profileMcpCsrfToken }),
                 },
               ).pipe(
                 Effect.provideService(FileSystem.FileSystem, options.fileSystem),
@@ -670,6 +691,8 @@ export function makeAntigravityAcpAdapterFlavor(
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
       const sessionSystemPromptAppend = sessionSystemPromptAppendFor(input.threadId, input.cwd);
+      const newCsrfToken =
+        profileDirectory === undefined ? undefined : yield* options.random.uuidV4();
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
@@ -677,6 +700,7 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(newLogFile === undefined ? {} : { profileMcpLogFile: newLogFile }),
             onResolvedProfileMcpNames: recordConfiguredMcpNames,
+            ...(newCsrfToken === undefined ? {} : { profileMcpCsrfToken: newCsrfToken }),
             clientFileReads: true,
             ...(sessionSystemPromptAppend === undefined ? {} : { sessionSystemPromptAppend }),
             eagerMcpServers,
@@ -691,6 +715,7 @@ export function makeAntigravityAcpAdapterFlavor(
         ...(input.acpMcpServers === undefined ? {} : { acpMcpServers: input.acpMcpServers }),
         ...(input.httpMcpServers === undefined ? {} : { httpMcpServers: input.httpMcpServers }),
         profileMcpLogFile: runtime.profileMcpLogFile ?? newLogFile,
+        profileMcpCsrfToken: runtime.profileMcpCsrfToken ?? newCsrfToken,
       });
     },
     Effect.mapError((cause): EffectAcpErrors.AcpError =>
@@ -726,6 +751,7 @@ export function makeAntigravityAcpAdapterFlavor(
     runtimeHarness: "Antigravity",
     capabilities: AntigravityProviderCapabilities,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
+    neutralizeCitationSlashCommands: ANTIGRAVITY_BUILTIN_SLASH_COMMANDS,
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.
     mcpOverHttp: true,
     // Antigravity freezes its toolbox per turn, so optional T3 tools run through `tool_call`.
@@ -838,6 +864,7 @@ export function makeAntigravityAcpAdapterFlavor(
           unsettledReplyVerifyGrace: "10 seconds",
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+          readTurnUsage: readAntigravityTurnUsage,
           steerWasRead: antigravitySteerWasRead,
           subagentsOutlivingPrompt: Effect.fn("AntigravityAdapter.subagentsOutlivingPrompt")(
             function* ({
